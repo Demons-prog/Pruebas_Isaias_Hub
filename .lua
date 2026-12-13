@@ -1,11 +1,11 @@
 --==================================================
--- ISAÍAS HUB PRIV v2 (WINDUI) - Optimizado y corregido
+-- ISAÍAS HUB PRIV v2 (WINDUI) - Reconstruido y corregido
 -- UI: WindUI | Créditos: Isaías
 -- PARTE 1/5  (pega las 5 partes en orden, una debajo de otra)
 --==================================================
 
 local env = (getgenv and getgenv()) or _G
-if env.IsaiasHubDestroy then pcall(env.IsaiasHubDestroy) end -- evita cargas duplicadas
+if env.IsaiasHubDestroy then pcall(env.IsaiasHubDestroy) end
 
 local Players = game:GetService("Players")
 local RS = game:GetService("ReplicatedStorage")
@@ -41,7 +41,7 @@ local State = {
     },
     AutoFarmingNormal = false, AutoFarmingRebirth = false, FastRebirth = false,
     AutoKill = false, AutoWhitelistFriends = true,
-    AutoKillWhitelist = {}, -- por UserId
+    AutoKillWhitelist = {},
     FastPunch = false, SpamPack = false, SpamPackType = "dano", ShowHealth = false,
     RebirthBoost = true, BoostTerms = {}, AntiLag = false,
     ShowOwnHP = true, ShowBossHP = false,
@@ -51,7 +51,6 @@ local State = {
     AutoChristmasBoss = false, AutoChristmasSpots = false,
     AutoEquipWeight = false, ReequipWeightAfterRebirth = true,
     WalkSpeed = nil, JumpPower = nil, LowGraphics = false,
-    -- extras
     BossBehind = false, BossHitbox = 12,
     PunchTurbo = false, PunchFreeze = false, TwistGuard = false, KillTurbo = false,
     RepBatch = 60, RepDelay = 0.03,
@@ -107,7 +106,6 @@ local function GetHum()
     return h
 end
 
--- Aplica velocidad/salto guardados (se reaplica al reaparecer)
 local function ApplyMovement()
     local h = GetHum()
     if not h then return end
@@ -120,6 +118,13 @@ Track(player.CharacterAdded:Connect(function(char)
     task.wait(0.2)
     ApplyMovement()
 end))
+
+-- Aplica movimiento si el personaje ya existe al cargar
+task.spawn(function()
+    while State.Alive and not player.Character do task.wait(0.1) end
+    task.wait(0.5)
+    ApplyMovement()
+end)
 
 -- Sufijos de K hasta Dc (decillón)
 local SUFFIX = {
@@ -145,7 +150,6 @@ local function ToNum(v)
     return 0
 end
 
--- 1500 -> "1.5K" | 2.3e12 -> "2.3T" | 4e33 -> "4Dc"
 local function FormatNum(n)
     if type(n) ~= "number" or n ~= n then return "0" end
     if n == math.huge then return "inf" end
@@ -157,7 +161,7 @@ local function FormatNum(n)
         if n >= base[1] then
             local st = base
             local v = n / st[1]
-            if v >= 999.5 and i > 1 then -- 999 999 -> "1M" y no "1000K"
+            if v >= 999.5 and i > 1 then
                 st = NUM_STEPS[i - 1]
                 v = n / st[1]
             end
@@ -172,7 +176,7 @@ local function FormatNum(n)
     return sign .. tostring(math.floor(n))
 end
 
-local function GetStats() -- devuelve fuerza, rebirths
+local function GetStats()
     local ls = player:FindFirstChild("leaderstats")
     if not ls then return 0, 0 end
     local s, r = ls:FindFirstChild("Strength"), ls:FindFirstChild("Rebirths")
@@ -229,15 +233,15 @@ end
 local function EquipWeightOnce()
     local bp = player:FindFirstChild("Backpack")
     local char = player.Character
-    if not bp or not char then return end
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    if not bp or not hum then return end
     for _, t in ipairs(bp:GetChildren()) do
         if t:IsA("Tool") and string.find(string.lower(t.Name), "weight", 1, true) then
-            t.Parent = char
+            pcall(function() hum:EquipTool(t) end)
         end
     end
 end
 
--- Convierte "a, b, c" en un set { ["a"]=true, ... } (minúsculas)
 local function ParseNames(text)
     local set = {}
     for name in string.gmatch(text or "", "[^,]+") do
@@ -264,7 +268,6 @@ end
 local frames = 0
 Track(RunService.Heartbeat:Connect(function() frames = frames + 1 end))
 
--- >>> FIN PARTE 1 (sigue la Parte 2) <<<
 -- >>> PARTE 2/5 <<<
 
 -- === AUTO REP ===
@@ -310,6 +313,19 @@ local function StartAutoRep()
 end
 
 -- === PETS ===
+-- CORRECCIÓN: Muscle Legends espera el UID/nombre del pet, NO la instancia.
+-- Si el juego cambia el nombre del atributo, ajusta aquí:
+local function GetPetId(pet)
+    if not pet then return nil end
+    local ok, uid = pcall(function() return pet:GetAttribute("UID") end)
+    if ok and uid then return uid end
+    ok, uid = pcall(function() return pet:GetAttribute("Id") end)
+    if ok and uid then return uid end
+    ok, uid = pcall(function() return pet:GetAttribute("UUID") end)
+    if ok and uid then return uid end
+    return pet.Name
+end
+
 local function GetAllPets()
     local out = {}
     local f = player:FindFirstChild("petsFolder")
@@ -347,13 +363,19 @@ local function GetSellRemote() return FindRemote("sell", { "rEvents" }, SELL_NAM
 local function GetEvoRemote() return FindRemote("evo", { "rEvents" }, EVO_NAMES) end
 local function GetEquipRemote() return FindRemote("equip", { "rEvents", "Remotes" }, EQUIP_NAMES) end
 
+local sellThread = nil
+local function StopAutoSell()
+    State.AutoSell.Enabled = false
+    if sellThread then pcall(task.cancel, sellThread); sellThread = nil end
+end
 local function StartAutoSell()
-    if State.AutoSell.Enabled then return end
+    if sellThread then return end
     State.AutoSell.Enabled = true
-    task.spawn(function()
+    sellThread = task.spawn(function()
         local remote = GetSellRemote()
         if not remote then
             State.AutoSell.Enabled = false
+            sellThread = nil
             return Notify("Auto Sell", "Remote de venta no encontrado.")
         end
         while State.Alive and State.AutoSell.Enabled do
@@ -372,23 +394,34 @@ local function StartAutoSell()
                     local limit = State.AutoSell.KeepOnePerType and (#list - 1) or #list
                     for i = 1, math.max(0, limit) do
                         if not State.AutoSell.Enabled then break end
-                        if list[i] and list[i].Parent then CallRemote(remote, "sellPet", list[i]) end
+                        local pet = list[i]
+                        if pet and pet.Parent then
+                            local id = GetPetId(pet)
+                            if id then CallRemote(remote, "sellPet", id) end
+                        end
                         task.wait(0.03)
                     end
                 end
             end
             task.wait(0.5)
         end
+        sellThread = nil
     end)
 end
 
+local evoThread = nil
+local function StopAutoEvo()
+    State.AutoEvo.Enabled = false
+    if evoThread then pcall(task.cancel, evoThread); evoThread = nil end
+end
 local function StartAutoEvo()
-    if State.AutoEvo.Enabled then return end
+    if evoThread then return end
     State.AutoEvo.Enabled = true
-    task.spawn(function()
+    evoThread = task.spawn(function()
         local remote = GetEvoRemote()
         if not remote then
             State.AutoEvo.Enabled = false
+            evoThread = nil
             return Notify("Auto Evo", "Remote de evolución no encontrado.")
         end
         while State.Alive and State.AutoEvo.Enabled do
@@ -406,17 +439,22 @@ local function StartAutoEvo()
                     local keep = State.AutoEvo.KeepOneBase and 1 or 0
                     for i = 1, #list - keep do
                         if not State.AutoEvo.Enabled then break end
-                        if list[i] and list[i].Parent then CallRemote(remote, "evolvePet", list[i]) end
+                        local pet = list[i]
+                        if pet and pet.Parent then
+                            local id = GetPetId(pet)
+                            if id then CallRemote(remote, "evolvePet", id) end
+                        end
                         task.wait(0.08)
                     end
                 end
             end
             task.wait(0.6)
         end
+        evoThread = nil
     end)
 end
 
--- Equipa hasta "count" mascotas por nombre
+-- Equipa hasta "count" mascotas por nombre (usa UID)
 local function EquipPetsByName(names, count)
     local folder = player:FindFirstChild("petsFolder")
     local eq = GetEquipRemote()
@@ -424,7 +462,10 @@ local function EquipPetsByName(names, count)
     local equipped = GetEquippedSet()
     local n = 0
     local function try(pet)
-        if not equipped[pet] then CallRemote(eq, "equipPet", pet) end
+        if not equipped[pet] then
+            local id = GetPetId(pet)
+            if id then CallRemote(eq, "equipPet", id) end
+        end
         n = n + 1
         return n >= count
     end
@@ -461,7 +502,10 @@ local function EquipOwned(matchFn, count)
     local n, targets = 0, {}
     local function visit(item)
         if n < count and matchFn(string.lower(item.Name), item) then
-            if not equipped[item] then CallRemote(eq, "equipPet", item) end
+            if not equipped[item] then
+                local id = GetPetId(item)
+                if id then CallRemote(eq, "equipPet", id) end
+            end
             n = n + 1
             targets[#targets + 1] = item
         end
@@ -540,16 +584,17 @@ local function EquipRebirthBoost()
     end
     return found
 end
-
--- >>> FIN PARTE 2 (sigue la Parte 3) <<<
 -- >>> PARTE 3/5 <<<
 
 -- === FAST PUNCH / SPAM PACK ===
-local fastPunchRunning = false
+local fastPunchThread = nil
+local function StopFastPunch()
+    State.FastPunch = false
+    if fastPunchThread then pcall(task.cancel, fastPunchThread); fastPunchThread = nil end
+end
 local function StartFastPunch()
-    if fastPunchRunning then return end
-    fastPunchRunning = true
-    task.spawn(function()
+    if fastPunchThread then return end
+    fastPunchThread = task.spawn(function()
         while State.Alive and State.FastPunch do
             if (Perf.Ping or 0) <= 500 then
                 local ev = GetMuscleEvent()
@@ -574,20 +619,23 @@ local function StartFastPunch()
             end
             task.wait(State.PunchTurbo and 0.01 or 0.03)
         end
-        fastPunchRunning = false
+        fastPunchThread = nil
     end)
 end
 
-local spamPackRunning = false
+local spamPackThread = nil
+local function StopSpamPack()
+    State.SpamPack = false
+    if spamPackThread then pcall(task.cancel, spamPackThread); spamPackThread = nil end
+end
 local function StartSpamPack()
-    if spamPackRunning then return end
-    spamPackRunning = true
-    task.spawn(function()
+    if spamPackThread then return end
+    spamPackThread = task.spawn(function()
         while State.Alive and State.SpamPack do
             pcall(EquipChaosPack, State.SpamPackType or "dano")
             task.wait(2)
         end
-        spamPackRunning = false
+        spamPackThread = nil
     end)
 end
 
@@ -608,7 +656,7 @@ end
 local function GetBossList()
     local list, seen = {}, {}
     local function add(c)
-        if not seen[c] and State.BossSelection[c.Name] then
+        if not seen[c] and State.BossSelection[c.Name] and c:IsDescendantOf(Workspace) then
             seen[c] = true
             table.insert(list, c)
         end
@@ -651,6 +699,8 @@ local function MakeHitbox(boss)
 end
 
 -- === ATAQUE / BOSSES ===
+-- NOTA: firetouchinterest es cosmético/local; el daño real viene de Punch:Activate()
+-- y de muscleEvent:FireServer("punch", ...). Se mantiene por compatibilidad.
 local function AttackTarget(target, hitbox)
     local char = GetCharacter()
     local hrp = char and char:FindFirstChild("HumanoidRootPart")
@@ -662,7 +712,7 @@ local function AttackTarget(target, hitbox)
     local head = target:FindFirstChild("Head", true)
     local pos = head and head.Position or (hitbox.Position + Vector3.new(0, hitbox.Size.Y * 0.35, 0))
     local dest = pos + Vector3.new(0, 8, 0)
-    if State.BossBehind then -- aparece detrás de la espalda del boss
+    if State.BossBehind then
         local root = target:FindFirstChild("HumanoidRootPart", true) or hitbox
         dest = pos - root.CFrame.LookVector * 6 + Vector3.new(0, 2, 0)
     end
@@ -677,7 +727,7 @@ local function AttackTarget(target, hitbox)
         end)
     end
     if State.PunchTurbo then
-        for _ = 1, 8 do FirePunch() end -- boss burst
+        for _ = 1, 8 do FirePunch() end
     else
         FirePunch()
     end
@@ -697,7 +747,6 @@ local function FindChest()
 end
 
 local function ClaimChest(boss, prompt, part)
-    ChestSeen[boss] = true
     task.wait(0.3)
     local hrp = GetHRP()
     if hrp and part.Parent then
@@ -707,6 +756,7 @@ local function ClaimChest(boss, prompt, part)
         end)
     end
     task.wait(0.2)
+    local claimed = false
     for _ = 1, 6 do
         if not State.AutoFarmBoss or not boss.Parent then break end
         local ok = false
@@ -717,9 +767,12 @@ local function ClaimChest(boss, prompt, part)
                 task.wait(0.1)
                 VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.E, false, game)
             end)
+        else
+            claimed = true
         end
         task.wait(0.5)
     end
+    if claimed then ChestSeen[boss] = true end
 end
 
 local function StartBossFarm()
@@ -750,6 +803,8 @@ local function StartBossFarm()
     end)
 end
 
+local function StopBossFarm() State.AutoFarmBoss = false end
+
 -- === REBIRTH ===
 local REBIRTH_PACK_PETS = {"Swift Samurai","Omega Overlord","Mythic Boss Pet","Legendary Boss Pet","Rainbow Boss Pet","Zeus Spark","Epic Boss Pet"}
 
@@ -766,7 +821,7 @@ local function DoRebirthLoop(flagKey, usePacks, fast)
             if State.RebirthBoost then pcall(EquipRebirthBoost) end
             task.wait(fast and 0.1 or 0.5)
             local need = GetRequiredStrength(select(2, GetStats()))
-            while GetStats() < need and State[flagKey] do
+            while select(1, GetStats()) < need and State[flagKey] do
                 FireRep(fast and 100 or 31)
                 task.wait(fast and 0.01 or 0.05)
             end
@@ -804,12 +859,9 @@ local function UpdateRebirthCounter()
         RebirthCounter.Last = tick()
     end
 end
-
--- >>> FIN PARTE 3 (sigue la Parte 4) <<<
 -- >>> PARTE 4/5 <<<
 
 -- === JUGADORES / KILL ===
--- IsFriendsWith es una consulta web: se guarda en caché para no saturar.
 local friendCache = {}
 local function IsWhitelisted(plr)
     if State.AutoKillWhitelist[plr.UserId] then return true end
@@ -821,18 +873,453 @@ local function IsWhitelisted(plr)
             local ok, r = pcall(function() return player:IsFriendsWith(plr.UserId) end)
             friendCache[plr.UserId] = (ok and r) and true or false
         end)
-        return true -- mientras se consulta, se protege por seguridad
+        -- >>> PARTE 5/5 <<<
+
+-- === UI (WindUI) ===
+WindUI.TransparencyValue = 0.45
+
+local function tema(nombre, acento, fondo, texto)
+    pcall(function()
+        WindUI:AddTheme({
+            Name = nombre,
+            Accent = Color3.fromHex(acento),
+            Dialog = Color3.fromHex(fondo),
+            Outline = Color3.fromHex(acento),
+            Text = Color3.fromHex(texto),
+            Placeholder = Color3.fromHex("#9aa0a6"),
+            Background = Color3.fromHex(fondo),
+            Button = Color3.fromHex(acento),
+            Icon = Color3.fromHex(texto),
+        })
+    end)
+end
+
+tema("Azul",     "#1e6bff", "#0a1a3a", "#ffffff")
+tema("Rojo",     "#e02424", "#2a0a0a", "#ffffff")
+tema("Blanco",   "#e8e8e8", "#f4f4f4", "#111111")
+tema("Verde",    "#22c55e", "#0a2a14", "#ffffff")
+tema("Amarillo", "#facc15", "#2a2405", "#ffffff")
+
+local Window
+do
+    local okW, res = pcall(function()
+        return WindUI:CreateWindow({
+            Title = "Isaías Hub Priv v2",
+            Author = "Muscle Legends",
+            Folder = "IsaiasHubPriv",
+            Transparent = true,
+            Theme = "Azul",
+        })
+    end)
+    if okW and res then Window = res
+    else warn("[Hub] CreateWindow falló: " .. tostring(res)) end
+end
+
+pcall(function() if WindUI.SetTheme then WindUI:SetTheme("Azul") end end)
+
+local function SafeCall(fn, ...)
+    local ok, res = pcall(fn, ...)
+    if not ok then warn("[Hub UI] " .. tostring(res)) end
+    return ok and res or nil
+end
+
+local uiReady = false
+local function gate(cb)
+    return function(...) if uiReady then cb(...) end end
+end
+
+local function Sw(tab, title, default, cb)
+    SafeCall(function() tab:Toggle({ Title = title, Value = default and true or false, Callback = gate(cb) }) end)
+end
+local function Btn(tab, title, cb)
+    SafeCall(function() tab:Button({ Title = title, Callback = cb }) end)
+end
+local function Inp(tab, title, placeholder, cb)
+    SafeCall(function() tab:Input({ Title = title, Value = "", Placeholder = placeholder or "", Callback = gate(cb) }) end)
+end
+local function Sld(tab, title, min, max, default, cb)
+    SafeCall(function() tab:Slider({ Title = title, Value = { Min = min, Max = max, Default = default }, Callback = gate(cb) }) end)
+end
+local function Drop(tab, title, values, default, cb)
+    SafeCall(function() tab:Dropdown({ Title = title, Values = values, Value = default, Callback = gate(cb) }) end)
+end
+local function NewTab(title, icon)
+    return SafeCall(function() return Window:Tab({ Title = title, Icon = icon }) end)
+end
+
+if Window then
+
+    -- FARM & REPS
+    local tabFarm = NewTab("Farm & Reps", "dumbbell")
+    if tabFarm then
+        Drop(tabFarm, "Velocidad de Reps", { "Normal", "Fast", "Ultra", "Custom" }, "Normal", function(o)
+            State.RepMode = (o == "Fast" and "fast") or (o == "Ultra" and "ultra") or (o == "Custom" and "custom") or "normal"
+        end)
+        Sld(tabFarm, "Custom: reps por ciclo", 10, 200, 60, function(v) State.RepBatch = v end)
+        Sld(tabFarm, "Custom: pausa (ms)", 5, 200, 30, function(v) State.RepDelay = v / 1000 end)
+        Sw(tabFarm, "Auto Rep Farm", false, function(e)
+            if e then StartAutoRep() else StopAutoRep() end
+        end)
+        Sw(tabFarm, "Auto Equipar Pesa", false, function(e)
+            State.AutoEquipWeight = e
+            if e then
+                task.spawn(function()
+                    while State.Alive and State.AutoEquipWeight do
+                        pcall(EquipWeightOnce)
+                        task.wait(1)
+                    end
+                end)
+            end
+        end)
+    end
+
+    -- REBIRTHS
+    local tabReb = NewTab("Rebirths", "refresh-cw")
+    if tabReb then
+        Sw(tabReb, "Auto Rebirth Normal", false, function(e)
+            State.AutoFarmingNormal = e
+            if e then DoRebirthLoop("AutoFarmingNormal", false, false) end
+        end)
+        Sw(tabReb, "Auto Rebirth Packs", false, function(e)
+            State.AutoFarmingRebirth = e
+            if e then DoRebirthLoop("AutoFarmingRebirth", true, false) end
+        end)
+        Sw(tabReb, "Fast Rebirth", false, function(e)
+            State.FastRebirth = e
+            if e then DoRebirthLoop("FastRebirth", true, true) end
+        end)
+        Sw(tabReb, "Reequipar pesa al renacer", true, function(e) State.ReequipWeightAfterRebirth = e end)
+        Sw(tabReb, "Pet/Aura 2x renacimientos", true, function(e) State.RebirthBoost = e end)
+        Sw(tabReb, "Detener al llegar a la meta", false, function(e) State.RebirthTargetEnabled = e end)
+        Inp(tabReb, "Meta de renacimientos", "ej: 5000 o 2.5K", function(txt) State.RebirthTargetValue = ToNum(txt) end)
+    end
+
+    -- PETS
+    local tabPets = NewTab("Pets", "paw-print")
+    if tabPets then
+        Inp(tabPets, "Mascotas a vender", "nombres separados por coma", function(txt)
+            State.AutoSell.SelectedPets = ParseNames(txt)
+        end)
+        Sw(tabPets, "Mantener 1 por tipo", false, function(e) State.AutoSell.KeepOnePerType = e end)
+        Sw(tabPets, "AUTO SELL", false, function(e)
+            if e then StartAutoSell() else StopAutoSell() end
+        end)
+        Inp(tabPets, "Mascotas a evolucionar", "nombres separados por coma", function(txt)
+            State.AutoEvo.SelectedPets = ParseNames(txt)
+        end)
+        Sw(tabPets, "AUTO EVO", false, function(e)
+            if e then StartAutoEvo() else StopAutoEvo() end
+        end)
+    end
+
+    -- PACK DEL CAOS
+    local tabChaos = NewTab("Pack del Caos", "flame")
+    if tabChaos then
+        Sw(tabChaos, "Equipar Pack Vida (Mighty Monster)", false, function(e)
+            if e then
+                State.SpamPackType = "vida"; State.SpamPack = true; StartSpamPack()
+            elseif State.SpamPackType == "vida" then
+                StopSpamPack()
+            end
+        end)
+        Sw(tabChaos, "Equipar Pack Daño (Wild Wizard)", false, function(e)
+            if e then
+                State.SpamPackType = "dano"; State.SpamPack = true; StartSpamPack()
+            elseif State.SpamPackType == "dano" then
+                StopSpamPack()
+            end
+        end)
+        Btn(tabChaos, "Equipar Vida una vez", function() pcall(function() EquipChaosPack("vida") end) end)
+        Btn(tabChaos, "Equipar Daño una vez", function() pcall(function() EquipChaosPack("dano") end) end)
+    end
+
+    -- KILLS & BRAWL
+    local tabKills = NewTab("Kills & Brawl", "skull")
+    if tabKills then
+        Sw(tabKills, "Auto Kill Jugadores", false, function(e)
+            State.AutoKill = e
+            if e then StartAutoKill() end
+        end)
+        Sw(tabKills, "Whitelist automática (amigos)", true, function(e) State.AutoWhitelistFriends = e end)
+        Inp(tabKills, "Objetivo (Target Kill)", "nombre del jugador", function(txt)
+            local plr = FindPlayerByName(txt)
+            State.KillTarget = plr and plr.Name or nil
+            Notify("Target Kill", plr and ("Objetivo: " .. plr.Name) or "Jugador no encontrado.")
+        end)
+        Sw(tabKills, "Target Kill", false, function(e)
+            State.KillTargetEnabled = e
+            if e then StartAutoKill() end
+        end)
+        Sw(tabKills, "Fast Punch", false, function(e)
+            State.FastPunch = e
+            if e then StartFastPunch() else StopFastPunch() end
+        end)
+        Sw(tabKills, "Fast Punch Kill (turbo)", false, function(e) State.KillTurbo = e end)
+        Inp(tabKills, "Agregar a whitelist", "nombre del jugador", function(txt) WhitelistPlayer(txt, true) end)
+        Inp(tabKills, "Quitar de whitelist", "nombre del jugador", function(txt) WhitelistPlayer(txt, false) end)
+    end
+
+    -- BOSSES
+    local tabBoss = NewTab("Bosses", "swords")
+    if tabBoss then
+        Sw(tabBoss, "Auto Farm Bosses", false, function(e)
+            if e then StartBossFarm() else StopBossFarm() end
+        end)
+        for _, bossName in ipairs({ "Boss1", "Boss2", "Boss3", "Boss4", "Boss5", "RainbowBoss" }) do
+            Sw(tabBoss, "Atacar " .. bossName, true, function(e) State.BossSelection[bossName] = e end)
+        end
+        local BEACH = { "Boss1", "Boss2", "Boss3", "Boss4", "Boss5", "RainbowBoss" }
+        local XMAS = { "Cookie Crusher", "Frostfang Yeti", "Peppermint Commander", "Krampus Warlord", "North Star Titan" }
+        Sw(tabBoss, "Todos los bosses de playa", true, function(e)
+            for _, n in ipairs(BEACH) do State.BossSelection[n] = e end
+        end)
+        Sw(tabBoss, "Todos los bosses navideños", true, function(e)
+            for _, n in ipairs(XMAS) do State.BossSelection[n] = e end
+        end)
+        for _, n in ipairs(XMAS) do
+            Sw(tabBoss, "Atacar " .. n, true, function(e) State.BossSelection[n] = e end)
+        end
+        Sw(tabBoss, "Teletransportar detrás del boss", false, function(e) State.BossBehind = e end)
+        Sld(tabBoss, "Tamaño del hitbox", 12, 60, 12, function(v) State.BossHitbox = v end)
+    end
+
+    -- JUGADOR
+    local tabPlayer = NewTab("Jugador", "user")
+    if tabPlayer then
+        Sld(tabPlayer, "Velocidad", 16, 250, 16, function(v) State.WalkSpeed = v; ApplyMovement() end)
+        Sld(tabPlayer, "Salto", 50, 300, 50, function(v) State.JumpPower = v; ApplyMovement() end)
+        Sw(tabPlayer, "Noclip", false, function(e) State.Noclip = e end)
+        Sw(tabPlayer, "Salto Infinito", false, function(e) State.InfJump = e end)
+        Sw(tabPlayer, "Anti-AFK", true, function(e) State.AntiAFK = e end)
+        Sw(tabPlayer, "Mostrar barras de vida", false, function(e)
+            State.ShowHealth = e
+            if not e then HPClear(HP.bars) end
+        end)
+        Sw(tabPlayer, "Mostrar mi propia vida", true, function(e) State.ShowOwnHP = e end)
+        Sw(tabPlayer, "Mostrar vida de bosses", false, function(e)
+            State.ShowBossHP = e
+            if not e then HPClear(HP.boss) end
+        end)
+        Sw(tabPlayer, "Anti Lag", false, function(e)
+            State.AntiLag = e
+            if e then StartAntiLag() end
+        end)
+        Btn(tabPlayer, "Optimizar rendimiento", OptimizeGraphics)
+        Btn(tabPlayer, "Restaurar gráficos", RestoreGraphics)
+    end
+
+    -- UTILIDADES
+    local tabUtil = NewTab("Utilidades", "wrench")
+    if tabUtil then
+        Btn(tabUtil, "Guardar posición del portal", SavePortalPos)
+        Btn(tabUtil, "Ir al portal", TeleportToPortal)
+        Btn(tabUtil, "Guardar posición del gimnasio cero", SaveGymPos)
+        Btn(tabUtil, "Ir al gimnasio cero", TeleportToGym)
+        Sw(tabUtil, "Auto Girar Ruleta", false, function(e) State.AutoSpinWheel = e end)
+        Btn(tabUtil, "Ver renas / ping / FPS", RebirthReport)
+    end
+
+    -- EVENTO NAVIDAD
+    local tabXmas = NewTab("Evento Navidad", "gift")
+    if tabXmas then
+        Sw(tabXmas, "Auto Christmas Boss (solo teletransporte)", false, function(e)
+            State.AutoChristmasBoss = e
+            if e then StartChristmas() end
+        end)
+        Sw(tabXmas, "Auto Christmas Spots (solo teletransporte)", false, function(e)
+            State.AutoChristmasSpots = e
+            if e then StartChristmas() end
+        end)
+    end
+
+    -- TURBO PUNCH
+    local tabTurbo = NewTab("Turbo Punch", "zap")
+    if tabTurbo then
+        Sw(tabTurbo, "Auto Punch", false, function(e)
+            State.FastPunch = e
+            if e then StartFastPunch() else StopFastPunch() end
+        end)
+        Sw(tabTurbo, "Modo Turbo (ráfagas más rápidas)", false, function(e) State.PunchTurbo = e end)
+        Sw(tabTurbo, "Fast Punch Kill (turbo en Auto Kill / Target Kill)", false, function(e) State.KillTurbo = e end)
+        Sw(tabTurbo, "Congelar personaje", false, function(e)
+            State.PunchFreeze = e
+            EX.SetFreeze(e)
+        end)
+        Sw(tabTurbo, "Guardia anti-giro (anti-twist)", false, function(e)
+            State.TwistGuard = e
+            if e then EX.GuardStart() end
+        end)
+    end
+
+    -- RENDIMIENTO
+    local tabPerf = NewTab("Rendimiento", "gauge")
+    if tabPerf then
+        SafeCall(function()
+            EX.paragraph = tabPerf:Paragraph({ Title = "Estadísticas en vivo", Desc = "Midiendo..." })
+        end)
+        Sw(tabPerf, "FPS Boost (por bloques)", false, function(e)
+            State.FpsBoost = e
+            if e then EX.FpsBoostStart() else EX.FpsBoostStop() end
+        end)
+        Sw(tabPerf, "Modo OLED (3D apagado)", false, function(e)
+            State.OledSaver = e
+            EX.SetOled(e)
+        end)
+        Sw(tabPerf, "Quitar niebla", false, function(e)
+            State.FogRemoved = e
+            EX.SetFog(e)
+        end)
+        Sw(tabPerf, "Escudo de popups (+Strength / Durability / Agility)", false, function(e)
+            State.PopupShield = e
+            if e then EX.ShieldStart() end
+        end)
+        Drop(tabPerf, "Límite de FPS", { "Sin cambios", "30", "60", "120", "240", "Sin límite" }, "Sin cambios", function(o)
+            if o == "Sin cambios" then return end
+            EX.SetFpsCap(o == "Sin límite" and 0 or (tonumber(o) or 60))
+        end)
+        Btn(tabPerf, "Purgar memoria (GC)", EX.Purge)
+    end
+
+    -- EXTRAS
+    local tabExtra = NewTab("Extras", "sparkles")
+    if tabExtra then
+        Sw(tabExtra, "Volar", false, function(e)
+            State.Fly = e
+            if e then EX.FlyStart() else EX.FlyStop() end
+        end)
+        Sld(tabExtra, "Velocidad de vuelo", 20, 300, 80, function(v) State.FlySpeed = v end)
+        Sw(tabExtra, "Caminar sobre el agua", false, function(e) State.WaterWalk = e end)
+        Sw(tabExtra, "Anti-ragdoll", false, function(e)
+            State.AntiRagdoll = e
+            EX.ApplyAntiRagdoll(e)
+        end)
+        Sw(tabExtra, "Anti-fling", false, function(e) State.AntiFling = e end)
+        Sld(tabExtra, "Tamaño del personaje", 1, 5, 1, function(v)
+            State.BodySize = v
+            EX.SetSize(v)
+        end)
+        Sw(tabExtra, "Sin cabeza (solo visual)", false, function(e)
+            State.Headless = e
+            EX.SetHeadless(e)
+        end)
+        Sw(tabExtra, "Ocultar pierna derecha (solo visual)", false, function(e)
+            State.HideLeg = e
+            EX.SetLeg(e)
+        end)
+        Sw(tabExtra, "Ocultar mi nombre", false, function(e)
+            State.HideName = e
+            EX.SetHideName(e)
+        end)
+    end
+
+    -- ESCÁNER
+    local tabScan = NewTab("Escáner", "radar")
+    if tabScan then
+        SafeCall(function()
+            EX.scanParagraph = tabScan:Paragraph({ Title = "Escáner de servidor", Desc = "Pulsa «Escanear servidor»." })
+        end)
+        Btn(tabScan, "Escanear servidor", EX.ScanServer)
+    end
+
+    -- CALCULADORA
+    local tabCalc = NewTab("Calculadora", "calculator")
+    if tabCalc then
+        SafeCall(function()
+            CALC.paragraph = tabCalc:Paragraph({
+                Title = "Fuerza · Durabilidad · Renacimientos",
+                Desc = "Midiendo... espera unos segundos.",
+            })
+        end)
+        Btn(tabCalc, "Ver en notificaciones", CalcNotify)
+        Btn(tabCalc, "Reiniciar medición", CalcReset)
+    end
+
+    -- AJUSTES
+    local tabSet = NewTab("Ajustes", "settings")
+    if tabSet then
+        Drop(tabSet, "Color del menú", { "Azul", "Rojo", "Blanco", "Verde", "Amarillo" }, "Azul", function(c)
+            pcall(function() WindUI:SetTheme(c) end)
+        end)
+        Btn(tabSet, "Detener script (apagar todo)", function()
+            if env.IsaiasHubDestroy then pcall(env.IsaiasHubDestroy) end
+        end)
+    end
+end
+uiReady = true
+
+-- === CONEXIONES FINALES ===
+Track(RunService.Stepped:Connect(function()
+    if State.Noclip then
+        local char = player.Character
+        if char then
+            for _, p in ipairs(char:GetDescendants()) do
+                if p:IsA("BasePart") then p.CanCollide = false end
+            end
+        end
+    end
+end))
+
+Track(UIS.JumpRequest:Connect(function()
+    if State.InfJump then
+        local hum = GetHum()
+        if hum then hum:ChangeState(Enum.HumanoidStateType.Jumping) end
+    end
+end))
+
+Track(player.Idled:Connect(function()
+    if not State.AntiAFK then return end
+    pcall(function()
+        VU:CaptureController()
+        VU:ClickButton2(Vector2.new())
+    end)
+end))
+
+-- Actualización periódica del contador de renas y la calculadora
+task.spawn(function()
+    while State.Alive do
+        pcall(UpdateRebirthCounter)
+        pcall(CalcTick)
+        task.wait(1)
+    end
+end)
+
+-- Bucle de rendimiento (panel cada 2s)
+task.spawn(function()
+    while State.Alive do
+        pcall(EX.PerfTick)
+        task.wait(1)
+    end
+end)
+
+-- === DESTROY ===
+env.IsaiasHubDestroy = function()
+    State.Alive = false
+    State.AutoRepFarm = false
+    State.AutoSell.Enabled = false
+    State.AutoEvo.Enabled = false
+    State.AutoFarmBoss = false
+    State.AutoKill = false
+    State.KillTargetEnabled = false
+    State.FastPunch = false
+    State.SpamPack = false
+    State.Fly = false
+    for _, c in ipairs(Connections) do pcall(function() c:Disconnect() end) end
+    Connections = {}
+    pcall(function() if healthGui then healthGui:Destroy() end end)
+    pcall(function() if Window and Window.Destroy then Window:Destroy() end end)
+    Notify("Isaías Hub", "Script detenido.")
+        end
+        return true
     end
     return f
 end
 
--- Golpe de kill: 1 golpe normal o ráfaga de 16 con "Fast Punch Kill (turbo)"
 local function KillPunch()
-    if not State.KillTurbo then return FirePunch() end
     local ev = GetMuscleEvent()
-    if not ev then return FirePunch() end
+    if not ev then return end
+    local n = State.KillTurbo and 16 or 1
     pcall(function()
-        for _ = 1, 16 do
+        for _ = 1, n do
             ev:FireServer("punch", "leftHand")
             ev:FireServer("punch", "rightHand")
         end
@@ -892,7 +1379,7 @@ local function StartAutoKill()
     end)
 end
 
--- === EVENTO DE NAVIDAD (SIN LÓGICA CONFIRMADA) ===
+-- === EVENTO DE NAVIDAD (solo teletransporte) ===
 local xmasCache, xmasLast = {}, -100
 
 local function IsInAnyCharacter(obj)
@@ -902,12 +1389,13 @@ local function IsInAnyCharacter(obj)
     return false
 end
 
+-- CORRECCIÓN: no recorrer todo Workspace (colgaba el juego); solo nivel 1-2
 local function FindChristmasObjects()
     local now = os.clock()
     if now - xmasLast >= 10 then
         xmasLast = now
         xmasCache = {}
-        for _, obj in ipairs(Workspace:GetDescendants()) do
+        local function scan(obj)
             if obj:IsA("Model") or obj:IsA("BasePart") then
                 local n = string.lower(obj.Name)
                 if (string.find(n, "christmas", 1, true) or string.find(n, "gift", 1, true)
@@ -916,6 +1404,10 @@ local function FindChristmasObjects()
                     xmasCache[#xmasCache + 1] = obj
                 end
             end
+        end
+        for _, c in ipairs(Workspace:GetChildren()) do
+            scan(c)
+            for _, d in ipairs(c:GetChildren()) do scan(d) end
         end
     end
     return xmasCache
@@ -950,7 +1442,7 @@ local function StartChristmas()
     end)
 end
 
--- === BARRAS DE VIDA (K ... Dc) ===
+-- === BARRAS DE VIDA ===
 local healthGui = Instance.new("ScreenGui")
 healthGui.Name = "IsaiasHealthBars"
 healthGui.ResetOnSpawn = false
@@ -1003,7 +1495,6 @@ local function HPMake(adornee, width, offsetY)
     return { gui = gui, fill = fill, label = label, max = 0 }
 end
 
--- Lee vida actual y máxima: primero stats.Health (como los bosses), si no, Humanoid
 local function ReadHP(model)
     local stats = model:FindFirstChild("stats")
     local hv = stats and stats:FindFirstChild("Health")
@@ -1027,7 +1518,6 @@ local function HPSet(d, name, cur, max)
 end
 
 local function HPSync()
-    -- Jugadores
     local live = {}
     if State.ShowHealth then
         for _, plr in ipairs(Players:GetPlayers()) do
@@ -1052,7 +1542,6 @@ local function HPSync()
         if not live[plr] then HPDestroy(HP.bars, plr) end
     end
 
-    -- Bosses
     local liveB = {}
     if State.ShowBossHP then
         for _, b in ipairs(GetBossList()) do
@@ -1105,8 +1594,6 @@ local function WhitelistPlayer(text, add)
     Notify("Whitelist", plr.Name .. (add and " agregado." or " quitado."))
 end
 
-local function StopBossFarm() State.AutoFarmBoss = false end
-
 local function RebirthReport()
     local _, reb = GetStats()
     local C = RebirthCounter
@@ -1117,16 +1604,15 @@ local function RebirthReport()
         FormatNum(reb), FormatNum(gained), FormatNum(gained / hours), tostring(math.floor(Perf.Ping or 0)), Perf.Fps))
 end
 
--- === CALCULADORA (fuerza / durabilidad / renacimientos) ===
--- Mide lo ganado desde que cargó el script (o desde "Reiniciar medición") y lo
--- proyecta por hora, día, semana y mes (mes = 30 días). Solo cuenta aumentos:
--- al renacer, fuerza y durabilidad bajan y esa caída no se resta.
+-- === CALCULADORA ===
 local CALC = { t0 = nil, last = {}, gain = { str = 0, dur = 0, reb = 0 }, paragraph = nil, lastUi = 0 }
 local CALC_PERIODS = { { "Hora", 3600 }, { "Día", 86400 }, { "Semana", 604800 }, { "Mes", 2592000 } }
 
--- Busca un valor numérico por nombre en leaderstats y en el jugador
 local function FindStatValue(name)
-    local holders = { player:FindFirstChild("leaderstats"), player }
+    local holders = {}
+    local ls = player:FindFirstChild("leaderstats")
+    if ls then holders[#holders + 1] = ls end
+    holders[#holders + 1] = player
     for _, holder in ipairs(holders) do
         local v = holder and holder:FindFirstChild(name)
         if v and v:IsA("ValueBase") then return ToNum(v.Value) end
@@ -1177,7 +1663,6 @@ local function CalcReset()
     Notify("Calculadora", "Medición reiniciada.")
 end
 
--- Devuelve filas { nombre, ganado, "Hora: x | Día: x | Semana: x | Mes: x" } o nil si aún mide
 local function CalcRows()
     local elapsed = CALC.t0 and (tick() - CALC.t0) or 0
     if elapsed < 10 then return nil, elapsed end
@@ -1219,7 +1704,6 @@ local function CalcNotify()
     end
 end
 
--- Se llama cada segundo; refresca el panel de la interfaz cada 2 s
 local function CalcTick()
     CalcUpdate()
     local now = tick()
@@ -1235,10 +1719,10 @@ local EX = {
     perf = { dts = {}, n = 0, peak = 0, pings = {}, lastUi = 0 },
     orig = {}, fog = nil, c0 = {}, paragraph = nil, scanParagraph = nil,
     shieldWords = { "strength", "durab", "agil" },
+    flyThread = nil, boostThread = nil, freeze = false,
 }
 setmetatable(EX.orig, { __mode = "k" })
 
----------------- Panel de rendimiento ----------------
 function EX.PerfSample(dt)
     local P = EX.perf
     if dt <= 0 or dt > 1 then return end
@@ -1247,8 +1731,8 @@ function EX.PerfSample(dt)
     local fps = 1 / dt
     if fps < 1000 and fps > P.peak then P.peak = fps end
 end
+Track(RunService.Heartbeat:Connect(function(dt) EX.PerfSample(dt) end))
 
--- devuelve fps promedio, fps "1% low" y pico
 function EX.PerfStats()
     local P = EX.perf
     local count = #P.dts
@@ -1299,7 +1783,7 @@ function EX.PerfText()
     return table.concat(lines, "\n")
 end
 
-function EX.PerfTick() -- cada segundo
+function EX.PerfTick()
     EX.PingSample()
     local now = tick()
     if EX.paragraph and now - EX.perf.lastUi >= 2 then
@@ -1323,16 +1807,29 @@ function EX.SetFpsCap(n)
     end
 end
 
----------------- FPS Boost por bloques ----------------
 function EX.OptimizeObject(o)
     if o:IsA("BasePart") then
-        if not EX.orig[o] then EX.orig[o] = { o.Material, o.CastShadow } end
+        if not EX.orig[o] then EX.orig[o] = { Material = o.Material, CastShadow = o.CastShadow } end
         o.Material = Enum.Material.SmoothPlastic
         o.CastShadow = false
     elseif o:IsA("ParticleEmitter") or o:IsA("Trail") or o:IsA("Smoke") or o:IsA("Fire") or o:IsA("Sparkles") then
-        if not EX.orig[o] then EX.orig[o] = { o.Enabled } end
+        if not EX.orig[o] then EX.orig[o] = { Enabled = o.Enabled } end
         o.Enabled = false
     end
+end
+
+function EX.RestoreObject(o)
+    local o0 = EX.orig[o]
+    if not o0 then return end
+    pcall(function()
+        if o:IsA("BasePart") then
+            o.Material = o0.Material
+            o.CastShadow = o0.CastShadow
+        else
+            o.Enabled = o0.Enabled
+        end
+    end)
+    EX.orig[o] = nil
 end
 
 function EX.FpsBoostStart()
@@ -1341,482 +1838,14 @@ function EX.FpsBoostStart()
         local list = Workspace:GetDescendants()
         local i, total = 0, #list
         while State.Alive and State.FpsBoost and i < total do
-     
-           -- >>> PARTE 5/5 <<<
-
--- === UI (WindUI: temas de color + pestañas laterales) ===
-WindUI.TransparencyValue = 0.45
-
-local function tema(nombre, acento, fondo, texto)
-    pcall(function()
-        WindUI:AddTheme({
-            Name = nombre,
-            Accent = Color3.fromHex(acento),
-            Dialog = Color3.fromHex(fondo),
-            Outline = Color3.fromHex(acento),
-            Text = Color3.fromHex(texto),
-            Placeholder = Color3.fromHex("#9aa0a6"),
-            Background = Color3.fromHex(fondo),
-            Button = Color3.fromHex(acento),
-            Icon = Color3.fromHex(texto),
-        })
+            i = i + 1
+            pcall(EX.OptimizeObject, list[i])
+            if i % 200 == 0 then task.wait() end
+        end
+        EX.boostThread = nil
     end)
 end
 
-tema("Azul",     "#1e6bff", "#0a1a3a", "#ffffff")
-tema("Rojo",     "#e02424", "#2a0a0a", "#ffffff")
-tema("Blanco",   "#e8e8e8", "#f4f4f4", "#111111")
-tema("Verde",    "#22c55e", "#0a2a14", "#ffffff")
-tema("Amarillo", "#facc15", "#2a2405", "#ffffff")
-
-local Window
-local okW, errW = pcall(function()
-    Window = WindUI:CreateWindow({
-        Title = "Isaías Hub Priv v2",
-        Author = "Muscle Legends",
-        Folder = "IsaiasHubPriv",
-        Transparent = true,
-        Theme = "Azul",
-    })
-    WindUI:SetTheme("Azul")
-end)
-if not okW or not Window then
-    warn("[Hub] CreateWindow falló: " .. tostring(errW))
-end
-
-local function SafeCall(fn, ...)
-    local ok, res = pcall(fn, ...)
-    if not ok then warn("[Hub UI] " .. tostring(res)) end
-    return ok and res or nil
-end
-
--- WindUI puede llamar a los callbacks al crear los elementos:
--- se ignoran hasta que la interfaz termina de construirse.
-local uiReady = false
-local function gate(cb)
-    return function(...) if uiReady then cb(...) end end
-end
-
-local function Sw(tab, title, default, cb)
-    SafeCall(function() tab:Toggle({ Title = title, Value = default and true or false, Callback = gate(cb) }) end)
-end
-local function Btn(tab, title, cb)
-    SafeCall(function() tab:Button({ Title = title, Callback = cb }) end)
-end
-local function Inp(tab, title, placeholder, cb)
-    SafeCall(function() tab:Input({ Title = title, Value = "", Placeholder = placeholder or "", Callback = gate(cb) }) end)
-end
-local function Sld(tab, title, min, max, default, cb)
-    SafeCall(function() tab:Slider({ Title = title, Value = { Min = min, Max = max, Default = default }, Callback = gate(cb) }) end)
-end
-local function Drop(tab, title, values, default, cb)
-    SafeCall(function() tab:Dropdown({ Title = title, Values = values, Value = default, Callback = gate(cb) }) end)
-end
-local function NewTab(title, icon)
-    return SafeCall(function() return Window:Tab({ Title = title, Icon = icon }) end)
-end
-
-if Window then
-    ------------------------------------------------------------------
-    -- FARM & REPS
-    ------------------------------------------------------------------
-    local tabFarm = NewTab("Farm & Reps", "dumbbell")
-    if tabFarm then
-        Drop(tabFarm, "Velocidad de Reps", { "Normal", "Fast", "Ultra", "Custom" }, "Normal", function(o)
-            State.RepMode = (o == "Fast" and "fast") or (o == "Ultra" and "ultra") or (o == "Custom" and "custom") or "normal"
-        end)
-        Sld(tabFarm, "Custom: reps por ciclo", 10, 200, 60, function(v) State.RepBatch = v end)
-        Sld(tabFarm, "Custom: pausa (ms)", 5, 200, 30, function(v) State.RepDelay = v / 1000 end)
-        Sw(tabFarm, "Auto Rep Farm", false, function(e)
-            if e then StartAutoRep() else StopAutoRep() end
-        end)
-        Sw(tabFarm, "Auto Equipar Pesa", false, function(e)
-            State.AutoEquipWeight = e
-            if e then
-                task.spawn(function()
-                    while State.Alive and State.AutoEquipWeight do
-                        pcall(EquipWeightOnce)
-                        task.wait(1)
-                    end
-                end)
-            end
-        end)
-    end
-
-    ------------------------------------------------------------------
-    -- REBIRTHS
-    ------------------------------------------------------------------
-    local tabReb = NewTab("Rebirths", "refresh-cw")
-    if tabReb then
-        Sw(tabReb, "Auto Rebirth Normal", false, function(e)
-            State.AutoFarmingNormal = e
-            if e then DoRebirthLoop("AutoFarmingNormal", false, false) end
-        end)
-        Sw(tabReb, "Auto Rebirth Packs", false, function(e)
-            State.AutoFarmingRebirth = e
-            if e then DoRebirthLoop("AutoFarmingRebirth", true, false) end
-        end)
-        Sw(tabReb, "Fast Rebirth", false, function(e)
-            State.FastRebirth = e
-            if e then DoRebirthLoop("FastRebirth", true, true) end
-        end)
-        Sw(tabReb, "Reequipar pesa al renacer", true, function(e) State.ReequipWeightAfterRebirth = e end)
-        Sw(tabReb, "Pet/Aura 2x renacimientos", true, function(e) State.RebirthBoost = e end)
-        Sw(tabReb, "Detener al llegar a la meta", false, function(e) State.RebirthTargetEnabled = e end)
-        Inp(tabReb, "Meta de renacimientos", "ej: 5000 o 2.5K", function(txt) State.RebirthTargetValue = ToNum(txt) end)
-    end
-
-    ------------------------------------------------------------------
-    -- PETS
-    ------------------------------------------------------------------
-    local tabPets = NewTab("Pets", "paw-print")
-    if tabPets then
-        Inp(tabPets, "Mascotas a vender", "nombres separados por coma", function(txt)
-            State.AutoSell.SelectedPets = ParseNames(txt)
-        end)
-        Sw(tabPets, "Mantener 1 por tipo", false, function(e) State.AutoSell.KeepOnePerType = e end)
-        Sw(tabPets, "AUTO SELL", false, function(e)
-            if e then StartAutoSell() else State.AutoSell.Enabled = false end
-        end)
-        Inp(tabPets, "Mascotas a evolucionar", "nombres separados por coma", function(txt)
-            State.AutoEvo.SelectedPets = ParseNames(txt)
-        end)
-        Sw(tabPets, "AUTO EVO", false, function(e)
-            if e then StartAutoEvo() else State.AutoEvo.Enabled = false end
-        end)
-    end
-
-    ------------------------------------------------------------------
-    -- PACK DEL CAOS
-    ------------------------------------------------------------------
-    local tabChaos = NewTab("Pack del Caos", "flame")
-    if tabChaos then
-        Sw(tabChaos, "Equipar Pack Vida (Mighty Monster)", false, function(e)
-            if e then
-                State.SpamPackType = "vida"; State.SpamPack = true; StartSpamPack()
-            elseif State.SpamPackType == "vida" then
-                State.SpamPack = false
-            end
-        end)
-        Sw(tabChaos, "Equipar Pack Daño (Wild Wizard)", false, function(e)
-            if e then
-                State.SpamPackType = "dano"; State.SpamPack = true; StartSpamPack()
-            elseif State.SpamPackType == "dano" then
-                State.SpamPack = false
-            end
-        end)
-        Btn(tabChaos, "Equipar Vida una vez", function() pcall(function() EquipChaosPack("vida") end) end)
-        Btn(tabChaos, "Equipar Daño una vez", function() pcall(function() EquipChaosPack("dano") end) end)
-    end
-
-    ------------------------------------------------------------------
-    -- KILLS & BRAWL
-    ------------------------------------------------------------------
-    local tabKills = NewTab("Kills & Brawl", "skull")
-    if tabKills then
-        Sw(tabKills, "Auto Kill Jugadores", false, function(e)
-            State.AutoKill = e
-            if e then StartAutoKill() end
-        end)
-        Sw(tabKills, "Whitelist automática (amigos)", true, function(e) State.AutoWhitelistFriends = e end)
-        Inp(tabKills, "Objetivo (Target Kill)", "nombre del jugador", function(txt)
-            local plr = FindPlayerByName(txt)
-            State.KillTarget = plr and plr.Name or nil
-            Notify("Target Kill", plr and ("Objetivo: " .. plr.Name) or "Jugador no encontrado.")
-        end)
-        Sw(tabKills, "Target Kill", false, function(e)
-            State.KillTargetEnabled = e
-            if e then StartAutoKill() end
-        end)
-        Sw(tabKills, "Fast Punch", false, function(e)
-            State.FastPunch = e
-            if e then StartFastPunch() end
-        end)
-        Sw(tabKills, "Fast Punch Kill (turbo)", false, function(e) State.KillTurbo = e end)
-        Inp(tabKills, "Agregar a whitelist", "nombre del jugador", function(txt) WhitelistPlayer(txt, true) end)
-        Inp(tabKills, "Quitar de whitelist", "nombre del jugador", function(txt) WhitelistPlayer(txt, false) end)
-    end
-
-    ------------------------------------------------------------------
-    -- BOSSES
-    ------------------------------------------------------------------
-    local tabBoss = NewTab("Bosses", "swords")
-    if tabBoss then
-        Sw(tabBoss, "Auto Farm Bosses", false, function(e)
-            if e then StartBossFarm() else StopBossFarm() end
-        end)
-        for _, bossName in ipairs({ "Boss1", "Boss2", "Boss3", "Boss4", "Boss5", "RainbowBoss" }) do
-            Sw(tabBoss, "Atacar " .. bossName, true, function(e) State.BossSelection[bossName] = e end)
-        end
-        local BEACH = { "Boss1", "Boss2", "Boss3", "Boss4", "Boss5", "RainbowBoss" }
-        local XMAS = { "Cookie Crusher", "Frostfang Yeti", "Peppermint Commander", "Krampus Warlord", "North Star Titan" }
-        Sw(tabBoss, "Todos los bosses de playa", true, function(e)
-            for _, n in ipairs(BEACH) do State.BossSelection[n] = e end
-        end)
-        Sw(tabBoss, "Todos los bosses navideños", true, function(e)
-            for _, n in ipairs(XMAS) do State.BossSelection[n] = e end
-        end)
-        for _, n in ipairs(XMAS) do
-            Sw(tabBoss, "Atacar " .. n, true, function(e) State.BossSelection[n] = e end)
-        end
-        Sw(tabBoss, "Teletransportar detrás del boss", false, function(e) State.BossBehind = e end)
-        Sld(tabBoss, "Tamaño del hitbox", 12, 60, 12, function(v) State.BossHitbox = v end)
-    end
-
-    ------------------------------------------------------------------
-    -- JUGADOR
-    ------------------------------------------------------------------
-    local tabPlayer = NewTab("Jugador", "user")
-    if tabPlayer then
-        Sld(tabPlayer, "Velocidad", 16, 250, 16, function(v) State.WalkSpeed = v; ApplyMovement() end)
-        Sld(tabPlayer, "Salto", 50, 300, 50, function(v) State.JumpPower = v; ApplyMovement() end)
-        Sw(tabPlayer, "Noclip", false, function(e) State.Noclip = e end)
-        Sw(tabPlayer, "Salto Infinito", false, function(e) State.InfJump = e end)
-        Sw(tabPlayer, "Anti-AFK", true, function(e) State.AntiAFK = e end)
-        Sw(tabPlayer, "Mostrar barras de vida", false, function(e)
-            State.ShowHealth = e
-            if not e then HPClear(HP.bars) end
-        end)
-        Sw(tabPlayer, "Mostrar mi propia vida", true, function(e) State.ShowOwnHP = e end)
-        Sw(tabPlayer, "Mostrar vida de bosses", false, function(e)
-            State.ShowBossHP = e
-            if not e then HPClear(HP.boss) end
-        end)
-        Sw(tabPlayer, "Anti Lag", false, function(e)
-            State.AntiLag = e
-            if e then StartAntiLag() end
-        end)
-        Btn(tabPlayer, "Optimizar rendimiento", OptimizeGraphics)
-        Btn(tabPlayer, "Restaurar gráficos", RestoreGraphics)
-    end
-
-    ------------------------------------------------------------------
-    -- UTILIDADES
-    ------------------------------------------------------------------
-    local tabUtil = NewTab("Utilidades", "wrench")
-    if tabUtil then
-        Btn(tabUtil, "Guardar posición del portal", SavePortalPos)
-        Btn(tabUtil, "Ir al portal", TeleportToPortal)
-        Btn(tabUtil, "Guardar posición del gimnasio cero", SaveGymPos)
-        Btn(tabUtil, "Ir al gimnasio cero", TeleportToGym)
-        Sw(tabUtil, "Auto Girar Ruleta", false, function(e) State.AutoSpinWheel = e end)
-        Btn(tabUtil, "Ver renas / ping / FPS", RebirthReport)
-    end
-
-    ------------------------------------------------------------------
-    -- EVENTO NAVIDAD (update)
-    ------------------------------------------------------------------
-    local tabXmas = NewTab("Evento Navidad", "gift")
-    if tabXmas then
-        Sw(tabXmas, "Auto Christmas Boss (solo teletransporte)", false, function(e)
-            State.AutoChristmasBoss = e
-            if e then StartChristmas() end
-        end)
-        Sw(tabXmas, "Auto Christmas Spots (solo teletransporte)", false, function(e)
-            State.AutoChristmasSpots = e
-            if e then StartChristmas() end
-        end)
-    end
-
-    ------------------------------------------------------------------
-    -- TURBO PUNCH
-    ------------------------------------------------------------------
-    local tabTurbo = NewTab("Turbo Punch", "zap")
-    if tabTurbo then
-        Sw(tabTurbo, "Auto Punch", false, function(e)
-            State.FastPunch = e
-            if e then StartFastPunch() end
-        end)
-        Sw(tabTurbo, "Modo Turbo (ráfagas más rápidas)", false, function(e) State.PunchTurbo = e end)
-        Sw(tabTurbo, "Fast Punch Kill (turbo en Auto Kill / Target Kill)", false, function(e) State.KillTurbo = e end)
-        Sw(tabTurbo, "Congelar personaje", false, function(e)
-            State.PunchFreeze = e
-            EX.SetFreeze(e)
-        end)
-        Sw(tabTurbo, "Guardia anti-giro (anti-twist)", false, function(e)
-            State.TwistGuard = e
-            if e then EX.GuardStart() else EX.c0 = {} end
-        end)
-    end
-
-    ------------------------------------------------------------------
-    -- RENDIMIENTO (FPS boost, OLED, panel en vivo)
-    ------------------------------------------------------------------
-    local tabPerf = NewTab("Rendimiento", "gauge")
-    if tabPerf then
-        SafeCall(function()
-            EX.paragraph = tabPerf:Paragraph({ Title = "Estadísticas en vivo", Desc = "Midiendo..." })
-        end)
-        Sw(tabPerf, "FPS Boost (por bloques)", false, function(e)
-            State.FpsBoost = e
-            if e then EX.FpsBoostStart() else EX.FpsBoostStop() end
-        end)
-        Sw(tabPerf, "Modo OLED (3D apagado)", false, function(e)
-            State.OledSaver = e
-            EX.SetOled(e)
-        end)
-        Sw(tabPerf, "Quitar niebla", false, function(e)
-            State.FogRemoved = e
-            EX.SetFog(e)
-        end)
-        Sw(tabPerf, "Escudo de popups (+Strength / Durability / Agility)", false, function(e)
-            State.PopupShield = e
-            if e then EX.ShieldStart() end
-        end)
-        Drop(tabPerf, "Límite de FPS", { "Sin cambios", "30", "60", "120", "240", "Sin límite" }, "Sin cambios", function(o)
-            if o == "Sin cambios" then return end
-            EX.SetFpsCap(o == "Sin límite" and 0 or (tonumber(o) or 60))
-        end)
-        Btn(tabPerf, "Purgar memoria (GC)", EX.Purge)
-    end
-
-    ------------------------------------------------------------------
-    -- EXTRAS (vuelo, tamaño, anti-ragdoll, cosméticos)
-    ------------------------------------------------------------------
-    local tabExtra = NewTab("Extras", "sparkles")
-    if tabExtra then
-        Sw(tabExtra, "Volar", false, function(e)
-            State.Fly = e
-            if e then EX.FlyStart() else EX.FlyStop() end
-        end)
-        Sld(tabExtra, "Velocidad de vuelo", 20, 300, 80, function(v) State.FlySpeed = v end)
-        Sw(tabExtra, "Caminar sobre el agua", false, function(e) State.WaterWalk = e end)
-        Sw(tabExtra, "Anti-ragdoll", false, function(e)
-            State.AntiRagdoll = e
-            EX.ApplyAntiRagdoll(e)
-        end)
-        Sw(tabExtra, "Anti-fling", false, function(e) State.AntiFling = e end)
-        Sld(tabExtra, "Tamaño del personaje", 1, 5, 1, function(v)
-            State.BodySize = v
-            EX.SetSize(v)
-        end)
-        Sw(tabExtra, "Sin cabeza (solo visual)", false, function(e)
-            State.Headless = e
-            EX.SetHeadless(e)
-        end)
-        Sw(tabExtra, "Ocultar pierna derecha (solo visual)", false, function(e)
-            State.HideLeg = e
-            EX.SetLeg(e)
-        end)
-        Sw(tabExtra, "Ocultar mi nombre", false, function(e)
-            State.HideName = e
-            EX.SetHideName(e)
-        end)
-    end
-
-    ------------------------------------------------------------------
-    -- ESCÁNER DE SERVIDOR
-    ------------------------------------------------------------------
-    local tabScan = NewTab("Escáner", "radar")
-    if tabScan then
-        SafeCall(function()
-            EX.scanParagraph = tabScan:Paragraph({ Title = "Escáner de servidor", Desc = "Pulsa «Escanear servidor»." })
-        end)
-        Btn(tabScan, "Escanear servidor", EX.ScanServer)
-    end
-
-    ------------------------------------------------------------------
-    -- CALCULADORA (fuerza / durabilidad / renacimientos)
-    ------------------------------------------------------------------
-    local tabCalc = NewTab("Calculadora", "calculator")
-    if tabCalc then
-        SafeCall(function()
-            CALC.paragraph = tabCalc:Paragraph({
-                Title = "Fuerza · Durabilidad · Renacimientos",
-                Desc = "Midiendo... espera unos segundos.",
-            })
-        end)
-        Btn(tabCalc, "Ver en notificaciones", CalcNotify)
-        Btn(tabCalc, "Reiniciar medición", CalcReset)
-    end
-
-    ------------------------------------------------------------------
-    -- AJUSTES (color del menú)
-    ------------------------------------------------------------------
-    local tabSet = NewTab("Ajustes", "settings")
-    if tabSet then
-        Drop(tabSet, "Color del menú", { "Azul", "Rojo", "Blanco", "Verde", "Amarillo" }, "Azul", function(c)
-            pcall(function() WindUI:SetTheme(c) end)
-        end)
-        Btn(tabSet, "Detener script (apagar todo)", function()
-            if env.IsaiasHubDestroy then pcall(env.IsaiasHubDestroy) end
-        end)
-    end
-end
-uiReady = true
-
--- === CONEXIONES y bucles ===
-Track(RunService.Stepped:Connect(function()
-    if State.Noclip then
-        local char = player.Character
-        if char then
-            for _, p in ipairs(char:GetDescendants()) do
-                if p:IsA("BasePart") then p.CanCollide = false end
-            end
-        end
-    end
-end))
-
-Track(UIS.JumpRequest:Connect(function()
-    if State.InfJump then
-        local hum = GetHum()
-        if hum then hum:ChangeState(Enum.HumanoidStateType.Jumping) end
-    end
-end))
-
-Track(player.Idled:Connect(function()
-    if State.AntiAFK then
-        pcall(function() VU:CaptureController(); VU:ClickButton2(Vector2.new()) end)
-    end
-end))
-
-local lastFpsTime = tick()
-local lastFrames = 0
-Track(RunService.Heartbeat:Connect(function()
-    local now = tick()
-    if now - lastFpsTime >= 1 then
-        Perf.Fps = frames - lastFrames
-        lastFrames = frames
-        lastFpsTime = now
-        Perf.Ping = ReadPing()
-        UpdateRebirthCounter()
-        pcall(CalcTick)
-        pcall(EX.PerfTick)
-    end
-end))
-
-task.spawn(function()
-    while State.Alive do
-        if State.AutoSpinWheel then
-            pcall(function()
-                local r = RS:FindFirstChild("rEvents")
-                local rf = r and r:FindFirstChild("openFortuneWheelRemote")
-                if rf then rf:InvokeServer("openFortuneWheel") end
-            end)
-        end
-        task.wait(0.5)
-    end
-end)
-
--- === DESTROY ===
-env.IsaiasHubDestroy = function()
-    State.Alive = false
-    for _, c in ipairs(Connections) do
-        pcall(function() c:Disconnect() end)
-    end
-    HPClear(HP.bars)
-    HPClear(HP.boss)
-    pcall(EX.Cleanup)
-    pcall(function() healthGui:Destroy() end)
-    pcall(function() if Window and Window.Destroy then Window:Destroy() end end)
-    env.IsaiasHubDestroy = nil
-    Notify("Hub", "Script detenido correctamente.")
-end
-
-Track(player.AncestryChanged:Connect(function()
-    if not player:IsDescendantOf(game) then
-        pcall(env.IsaiasHubDestroy)
-    end
-end))
-
-Notify("ISAÍAS HUB PRIV v2", "Cargado correctamente. Créditos: Isaías.")
+function EX.FpsBoostStop()
+    if EX.boostThread then pcall(task.cancel, EX.boostThread); EX.boostThread = nil end
+    for o in pairs(EX.orig) do EX.RestoreObjec
