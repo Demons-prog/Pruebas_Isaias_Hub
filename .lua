@@ -809,9 +809,21 @@ end
 -- >>> PARTE 4/5 <<<
 
 -- === JUGADORES / KILL ===
+-- IsFriendsWith es una consulta web: se guarda en caché para no saturar.
+local friendCache = {}
 local function IsWhitelisted(plr)
-    if State.AutoWhitelistFriends and player:IsFriendsWith(plr.UserId) then return true end
-    return State.AutoKillWhitelist[plr.UserId] == true
+    if State.AutoKillWhitelist[plr.UserId] then return true end
+    if not State.AutoWhitelistFriends then return false end
+    local f = friendCache[plr.UserId]
+    if f == nil then
+        friendCache[plr.UserId] = false
+        task.spawn(function()
+            local ok, r = pcall(function() return player:IsFriendsWith(plr.UserId) end)
+            friendCache[plr.UserId] = (ok and r) and true or false
+        end)
+        return true -- mientras se consulta, se protege por seguridad
+    end
+    return f
 end
 
 -- Golpe de kill: 1 golpe normal o ráfaga de 16 con "Fast Punch Kill (turbo)"
@@ -938,9 +950,7 @@ local function StartChristmas()
     end)
 end
 
--- === BARRAS DE VIDA (CORREGIDAS: K ... Dc) ===
--- Error original: string.format("%d") revienta con vidas enormes.
--- Ahora usa FormatNum, se actualiza 10 veces/seg y se recrea al reaparecer.
+-- === BARRAS DE VIDA (K ... Dc) ===
 local healthGui = Instance.new("ScreenGui")
 healthGui.Name = "IsaiasHealthBars"
 healthGui.ResetOnSpawn = false
@@ -1074,7 +1084,7 @@ Track(RunService.Heartbeat:Connect(function(dt)
     end
 end))
 
--- === FUNCIONES EXTRA (antes faltaban) ===
+-- === FUNCIONES EXTRA ===
 local function FindPlayerByName(text)
     text = string.lower(text or ""):gsub("^%s+", ""):gsub("%s+$", "")
     if text == "" then return nil end
@@ -1220,9 +1230,7 @@ local function CalcTick()
     end
 end
 
--- === EXTRAS: opciones inspiradas en otros hubs, reimplementadas con código propio ===
--- Bosses (detrás del boss, hitbox), Turbo Punch, FPS/OLED, panel de rendimiento,
--- escáner de servidor y extras de personaje (vuelo, tamaño, anti-ragdoll...).
+-- === EXTRAS: rendimiento, FPS boost, OLED, vuelo, cosméticos, escáner ===
 local EX = {
     perf = { dts = {}, n = 0, peak = 0, pings = {}, lastUi = 0 },
     orig = {}, fog = nil, c0 = {}, paragraph = nil, scanParagraph = nil,
@@ -1315,7 +1323,7 @@ function EX.SetFpsCap(n)
     end
 end
 
----------------- FPS Boost por bloques / OLED / niebla / popups ----------------
+---------------- FPS Boost por bloques ----------------
 function EX.OptimizeObject(o)
     if o:IsA("BasePart") then
         if not EX.orig[o] then EX.orig[o] = { o.Material, o.CastShadow } end
@@ -1333,7 +1341,7 @@ function EX.FpsBoostStart()
         local list = Workspace:GetDescendants()
         local i, total = 0, #list
         while State.Alive and State.FpsBoost and i < total do
-            for _ = 1, 250 do -- 250 objetos por fotograma para no congelar el juego
+     
            -- >>> PARTE 5/5 <<<
 
 -- === UI (WindUI: temas de color + pestañas laterales) ===
