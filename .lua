@@ -60,6 +60,8 @@ local State = {
     FpsBoost = false, OledSaver = false, FogRemoved = false, PopupShield = false,
     Fly = false, FlySpeed = 80, WaterWalk = false, AntiRagdoll = false, AntiFling = false,
     BodySize = nil, Headless = false, HideLeg = false, HideName = false,
+    ToolName = "Weight", FastAttackTime = true, AttackTimeMs = 0, PunchAuto = true,
+    InstantReps = false, FreeGifts = false,
 }
 
 local Connections = {}
@@ -232,7 +234,7 @@ local function EquipWeightOnce()
     local char = player.Character
     if not bp or not char then return end
     for _, t in ipairs(bp:GetChildren()) do
-        if t:IsA("Tool") and string.find(string.lower(t.Name), "weight", 1, true) then
+        if t:IsA("Tool") and string.find(string.lower(t.Name), string.lower(State.ToolName or "Weight"), 1, true) then
             t.Parent = char
         end
     end
@@ -338,7 +340,7 @@ local function GetEquippedSet()
 end
 
 local SELL_NAMES = { "sellPetEvent", "sellPetRemote", "sellPet", "sellPetsEvent", "sellPetFunction" }
-local EVO_NAMES = { "evolvePetEvent", "evolvePetRemote", "evoPetEvent", "evoPetRemote", "petEvolutionEvent" }
+local EVO_NAMES = { "petEvolveEvent", "evolvePetEvent", "evolvePetRemote", "evoPetEvent", "evoPetRemote", "petEvolutionEvent" }
 local EQUIP_NAMES = { "equipPetEvent", "equipPetRemote", "equipPet", "EquipPet", "equipPetsEvent", "EquipPetEvent" }
 
 local function GetSellRemote() return FindRemote("sell", { "rEvents" }, SELL_NAMES) end
@@ -540,10 +542,14 @@ local function EquipRebirthBoost()
 end
 -- >>> FIN PARTE 1 (sigue la Parte 2) <<<
 -- >>> PARTE 2/5 <<<
--- === FAST PUNCH / TURBO (ráfagas por fotograma) ===
--- Antes: task.wait(0.03 / 0.01) limitaba a ~30-60 ciclos por segundo y había
--- un pcall por cada golpe. Ahora se dispara 2 veces por fotograma
--- (Heartbeat + Stepped), sin esperas, con UN solo pcall por ráfaga.
+-- === FAST PUNCH / TURBO (método real + ráfagas por fotograma) ===
+-- El tool "Punch" trae un NumberValue "attackTime" (0.35 s) que el script local
+-- del juego usa como pausa entre golpes. Aquí se baja a 0 (y se restaura al
+-- apagar) y se activa el tool en CADA fotograma (Heartbeat + Stepped). Encima se
+-- dispara una ráfaga del remote muscleEvent por fotograma, con auto-ajuste por
+-- ping: sube mientras la conexión aguanta y baja si empieza a lagear.
+local FP = { orig = setmetatable({}, { __mode = "k" }), frame = 0, burst = nil, nextAdj = 0 }
+
 local function PunchBurst(n)
     local ev = GetMuscleEvent()
     if not ev then return end
@@ -555,42 +561,107 @@ local function PunchBurst(n)
     end)
 end
 
+-- Pone (on=true) o restaura (on=false) un NumberValue de un tool
+function FP.Tweak(tool, valueName, target, on)
+    local v = tool and tool:FindFirstChild(valueName)
+    if not (v and v:IsA("ValueBase")) then return end
+    if on then
+        if FP.orig[v] == nil then FP.orig[v] = v.Value end
+        if v.Value ~= target then v.Value = target end
+    elseif FP.orig[v] ~= nil then
+        v.Value = FP.orig[v]
+        FP.orig[v] = nil
+    end
+end
+
+-- attackTime del Punch (mochila y personaje)
+function FP.SetPunchTime(on)
+    local target = (State.AttackTimeMs or 0) / 1000
+    local bp, ch = player:FindFirstChild("Backpack"), player.Character
+    FP.Tweak(bp and bp:FindFirstChild("Punch"), "attackTime", target, on)
+    FP.Tweak(ch and ch:FindFirstChild("Punch"), "attackTime", target, on)
+end
+
+-- repTime de las herramientas de ejercicio
+FP.repTools = { "Weight", "Pushups", "Situps", "Handstands" }
+function FP.SetRepTime(on)
+    for _, holder in ipairs({ player:FindFirstChild("Backpack"), player.Character }) do
+        if holder then
+            for _, n in ipairs(FP.repTools) do
+                FP.Tweak(holder:FindFirstChild(n), "repTime", 0, on)
+            end
+        end
+    end
+end
+
 local punchConns = {}
-local punchFrame = 0
 
 local function StopFastPunch()
     for i = #punchConns, 1, -1 do
         pcall(function() punchConns[i]:Disconnect() end)
         punchConns[i] = nil
     end
+    FP.burst = nil
+    pcall(FP.SetPunchTime, false)
 end
 
 local function PunchStep()
     if not State.Alive or not State.FastPunch then
         return StopFastPunch()
     end
-    if (Perf.Ping or 0) > 500 then return end -- se pausa si hay mucho lag
-    local base = State.PunchBurst or 8
-    PunchBurst(State.PunchTurbo and math.floor(base * 2.5) or base)
-    punchFrame = punchFrame + 1
-    if punchFrame % 4 == 0 then -- Activate del tool solo cada 4 fotogramas
-        local char, hum = player.Character, GetHum()
-        if char and hum and hum.Health > 0 then
-            local punch = char:FindFirstChild("Punch")
-            if not punch then
-                local bp = player:FindFirstChild("Backpack")
-                punch = bp and bp:FindFirstChild("Punch")
-                if punch then pcall(function() hum:EquipTool(punch) end) end
+    local ping = Perf.Ping or 0
+    if ping > 600 then return end -- pausa si hay mucho lag
+    local cap = (State.PunchBurst or 24) * (State.PunchTurbo and 2.5 or 1)
+    local n = cap
+    if State.PunchAuto then
+        local now = os.clock()
+        if now >= FP.nextAdj then
+            FP.nextAdj = now + 0.5
+            local cur = FP.burst or math.min(8, cap)
+            if ping < 150 then cur = cur * 1.25 + 1
+            elseif ping > 350 then cur = cur * 0.6 end
+            FP.burst = math.clamp(cur, math.min(2, cap), cap)
+        end
+        n = math.min(FP.burst or 8, cap)
+    end
+    PunchBurst(math.floor(n))
+
+    FP.frame = FP.frame + 1
+    if State.FastAttackTime and FP.frame % 30 == 0 then FP.SetPunchTime(true) end
+    local char, hum = player.Character, GetHum()
+    if char and hum and hum.Health > 0 then
+        local punch = char:FindFirstChild("Punch")
+        if not punch then
+            local bp = player:FindFirstChild("Backpack")
+            punch = bp and bp:FindFirstChild("Punch")
+            if punch then
+                if State.FastAttackTime then FP.SetPunchTime(true) end
+                pcall(function() hum:EquipTool(punch) end)
             end
-            if punch and punch.Parent == char then pcall(function() punch:Activate() end) end
+        else
+            pcall(function() punch:Activate() end) -- en cada fotograma
         end
     end
 end
 
 local function StartFastPunch()
     if #punchConns > 0 then return end
+    if State.FastAttackTime then FP.SetPunchTime(true) end
     punchConns[1] = Track(RunService.Heartbeat:Connect(PunchStep))
     punchConns[2] = Track(RunService.Stepped:Connect(PunchStep))
+end
+
+-- Reps instantáneos: repTime = 0 (se reaplica porque el tool se recrea al reaparecer)
+local function StartInstantReps()
+    if FP.repThread then return end
+    FP.repThread = task.spawn(function()
+        while State.Alive and State.InstantReps do
+            pcall(FP.SetRepTime, true)
+            task.wait(1)
+        end
+        pcall(FP.SetRepTime, false)
+        FP.repThread = nil
+    end)
 end
 
 local spamPackRunning = false
@@ -636,6 +707,9 @@ local function GetBossList()
         end
     end
     for _, c in ipairs(CollectionService:GetTagged("BossEventBoss")) do add(c) end
+    for _, c in ipairs(CollectionService:GetTagged("ChristmasBoss")) do
+        if c:IsA("Model") then add(c) end
+    end
     return list
 end
 
@@ -886,65 +960,51 @@ local function StartAutoKill()
         hrp.AssemblyLinearVelocity = Vector3.zero
         KillPunch()
         frame = frame + 1
-        if frame % 3 == 0 then
+        if State.KillTurbo and frame % 30 == 1 then FP.SetPunchTime(true) end
+        if State.KillTurbo or frame % 3 == 0 then -- en turbo se activa en cada fotograma
             local punch = char:FindFirstChild("Punch")
             if punch then pcall(function() punch:Activate() end) end
         end
     end))
 end
 
--- === EVENTO DE NAVIDAD (optimizado) ===
--- Antes: recorría TODO el Workspace cada 10 s (tirones) y "Boss" y "Spots"
--- hacían exactamente lo mismo (teletransportarse al objeto más cercano).
--- Ahora:
---   Boss  -> usa el Auto Farm de bosses con SOLO los 5 bosses navideños.
---   Spots -> un único escaneo por trozos (sin congelar el juego) y después
---            solo escucha objetos nuevos; no vuelve a recorrer el mapa.
---            Visita cada objeto una vez cada 20 s y activa su ProximityPrompt.
+-- === EVENTO DE NAVIDAD (por tags de CollectionService) ===
+-- Datos reales del juego: cada punto del evento tiene su tag, así que ya no se
+-- busca por nombre ni se recorre el mapa. Solo se leen listas pequeñas:
+--   ChristmasQuestSpot (27) · ChristmasHouseChestSpot (2) · ChristmasBossChestSpot (5)
+--   AdventCalendarPrompt (2) · ChristmasBoss (5 bosses, ya entran en GetBossList)
 local XMAS = {
     bosses = { "Cookie Crusher", "Frostfang Yeti", "Peppermint Commander", "Krampus Warlord", "North Star Titan" },
-    words = { "christmas", "gift", "navidad", "santa" },
-    objs = {}, set = {}, visited = setmetatable({}, { __mode = "k" }),
-    prevSel = nil, ownsFarm = false, conn = nil, gen = 0,
+    cats = {
+        quest  = { on = false, tags = { "ChristmasQuestSpot" } },
+        chests = { on = false, tags = { "ChristmasHouseChestSpot", "ChristmasBossChestSpot" } },
+        advent = { on = false, tags = { "AdventCalendarPrompt" } },
+    },
+    visited = setmetatable({}, { __mode = "k" }), cooldown = 20,
+    prevSel = nil, ownsFarm = false, gen = 0, running = false,
 }
 
-function XMAS.InCharacter(obj)
-    local m = obj:IsA("Model") and obj or obj:FindFirstAncestorOfClass("Model")
-    while m do
-        if Players:GetPlayerFromCharacter(m) then return true end
-        m = m:FindFirstAncestorOfClass("Model")
-    end
-    return false
-end
-
-function XMAS.Add(obj)
-    if XMAS.set[obj] then return end
-    if not (obj:IsA("Model") or obj:IsA("BasePart")) then return end
-    local n = string.lower(obj.Name)
-    for _, w in ipairs(XMAS.words) do
-        if string.find(n, w, 1, true) then
-            if not XMAS.InCharacter(obj) then
-                XMAS.set[obj] = true
-                XMAS.objs[#XMAS.objs + 1] = obj
+function XMAS.Candidates()
+    local list = {}
+    for _, cat in pairs(XMAS.cats) do
+        if cat.on then
+            for _, tag in ipairs(cat.tags) do
+                for _, o in ipairs(CollectionService:GetTagged(tag)) do
+                    if o:IsDescendantOf(Workspace) then list[#list + 1] = o end
+                end
             end
-            return
         end
     end
+    return list
 end
 
 function XMAS.Step()
     local hrp = GetHRP()
     if not hrp then return end
     local now = os.clock()
-    local objs = XMAS.objs
     local best, bestPos, bestD = nil, nil, math.huge
-    for i = #objs, 1, -1 do
-        local o = objs[i]
-        if not o.Parent then -- objeto borrado: se limpia de la lista
-            XMAS.set[o] = nil
-            objs[i] = objs[#objs]
-            objs[#objs] = nil
-        elseif (XMAS.visited[o] or 0) <= now then
+    for _, o in ipairs(XMAS.Candidates()) do
+        if (XMAS.visited[o] or 0) <= now then
             local pos = PosOf(o)
             if pos then
                 local d = (hrp.Position - pos).Magnitude
@@ -955,45 +1015,58 @@ function XMAS.Step()
     if not best then return end
     hrp.CFrame = CFrame.new(bestPos + Vector3.new(0, 4, 0))
     hrp.AssemblyLinearVelocity = Vector3.zero
+    task.wait(0.15)
+    local model = best:FindFirstAncestorOfClass("Model")
     local prompt = best:FindFirstChildWhichIsA("ProximityPrompt", true)
+        or (model and model:FindFirstChildWhichIsA("ProximityPrompt", true))
     if prompt and type(fireproximityprompt) == "function" then pcall(fireproximityprompt, prompt) end
-    XMAS.visited[best] = now + 20
+    local click = best:FindFirstChildWhichIsA("ClickDetector", true)
+        or (model and model:FindFirstChildWhichIsA("ClickDetector", true))
+    if click and type(fireclickdetector) == "function" then pcall(fireclickdetector, click) end
+    XMAS.visited[best] = now + XMAS.cooldown
 end
 
-function XMAS.StopSpots()
-    State.AutoChristmasSpots = false
-    XMAS.gen = XMAS.gen + 1
-    if XMAS.conn then XMAS.conn:Disconnect(); XMAS.conn = nil end
-end
-
-function XMAS.StartSpots()
-    XMAS.StopSpots()
-    State.AutoChristmasSpots = true
-    XMAS.objs, XMAS.set = {}, {}
+function XMAS.Refresh()
+    local any = false
+    for _, c in pairs(XMAS.cats) do
+        if c.on then any = true end
+    end
+    State.AutoChristmasSpots = any
+    if not any then
+        XMAS.gen = XMAS.gen + 1
+        XMAS.running = false
+        return
+    end
+    if XMAS.running then return end
+    XMAS.running = true
     local gen = XMAS.gen
-    XMAS.conn = Track(Workspace.DescendantAdded:Connect(XMAS.Add))
     task.spawn(function()
-        local list = Workspace:GetDescendants()
-        for i = 1, #list do
-            if gen ~= XMAS.gen or not State.Alive then return end
-            XMAS.Add(list[i])
-            if i % 1000 == 0 then task.wait() end -- escaneo por trozos
-        end
         while State.Alive and gen == XMAS.gen and State.AutoChristmasSpots do
             pcall(XMAS.Step)
             task.wait(0.4)
         end
+        if gen == XMAS.gen then XMAS.running = false end
     end)
 end
 
+function XMAS.SetCat(name, on)
+    XMAS.cats[name].on = on and true or false
+    XMAS.Refresh()
+end
+
+function XMAS.StopSpots()
+    for _, c in pairs(XMAS.cats) do c.on = false end
+    XMAS.Refresh()
+end
+
+-- Boss: usa el Auto Farm de bosses con SOLO los 5 bosses navideños
 function XMAS.StartBoss()
     if XMAS.prevSel then return end
     XMAS.prevSel = {}
     for k, v in pairs(State.BossSelection) do XMAS.prevSel[k] = v end
     for k in pairs(State.BossSelection) do State.BossSelection[k] = false end
     for _, n in ipairs(XMAS.bosses) do State.BossSelection[n] = true end
-    XMAS.ownsFarm = not State.AutoFarmBoss
-    State.AutoChristmasBoss = true
+    XMAS.ownsFarm = not State.AutoFarmBoss = true
     StartBossFarm()
 end
 
@@ -1389,6 +1462,106 @@ function EX.SetFpsCap(n)
     end
 end
 
+---------------- Recursos, misiones y regalos (datos reales del juego) ----------------
+local RES = { paragraph = nil, qparagraph = nil, lastUi = 0 }
+
+local function RVal(container, name)
+    local v = container and container:FindFirstChild(name)
+    if v and v:IsA("ValueBase") then return ToNum(v.Value) end
+end
+
+function RES.Text()
+    local ls = player:FindFirstChild("leaderstats")
+    local gc = player:FindFirstChild("GymCurrencies")
+    local lines = {}
+    local function add(label, v, fmt)
+        if v ~= nil then lines[#lines + 1] = label .. ": " .. (fmt and fmt(v) or FormatNum(v)) end
+    end
+    add("Fuerza", RVal(ls, "Strength"))
+    add("Durabilidad", RVal(player, "Durability"))
+    add("Agilidad", RVal(player, "Agility"))
+    add("Renacimientos", RVal(ls, "Rebirths"))
+    add("Multiplicador de renas", RVal(player, "rebirthMultiplier"))
+    add("Tokens de renacer", RVal(player, "RebirthTokens"))
+    add("Kills", RVal(ls, "Kills"))
+    add("Brawls", RVal(ls, "Brawls"))
+    add("Gemas", RVal(player, "Gems"))
+    add("Fragmentos Overcharged", RVal(player, "OverchargedShards"))
+    add("Caramelos (Candy Corn)", RVal(player, "CandyCorn"))
+    add("Copos de nieve", RVal(gc, "Snowflakes"))
+    add("Bastones de caramelo", RVal(gc, "CandyCanes"))
+    add("Fichas alien", RVal(gc, "AlienTokens"))
+    add("Almas", RVal(player, "Souls"))
+    add("Medallas", RVal(player, "Medals"))
+    add("Tokens de intercambio", RVal(player, "TradeTokens"))
+    add("Puntos de clan", RVal(player, "ClanPoints"))
+    add("Karma bueno / malo", RVal(player, "goodKarma"), function(g)
+        return FormatNum(g) .. " / " .. FormatNum(RVal(player, "evilKarma") or 0)
+    end)
+    return #lines > 0 and table.concat(lines, "\n") or "Sin datos todavía."
+end
+
+function RES.QuestText()
+    local q = player:FindFirstChild("Quests")
+    if not q then return "Sin misiones." end
+    local lines = {}
+    for _, group in ipairs(q:GetChildren()) do
+        lines[#lines + 1] = "== " .. group.Name .. " =="
+        for _, quest in ipairs(group:GetChildren()) do
+            local req = quest:FindFirstChild("requirements")
+            local rv = req and req:GetChildren()[1]
+            if rv and rv:IsA("ValueBase") then
+                local goal = ToNum(rv.Value)
+                local prog = rv:FindFirstChild("progress")
+                local p = prog and ToNum(prog.Value) or 0
+                lines[#lines + 1] = string.format("%s %s  %s/%s (%s)",
+                    p >= goal and "[x]" or "[ ]", quest.Name, FormatNum(p), FormatNum(goal), rv.Name)
+            end
+        end
+    end
+    return #lines > 0 and table.concat(lines, "\n") or "Sin misiones."
+end
+
+function RES.Tick() -- se llama cada segundo; refresca los paneles cada 3 s
+    local now = tick()
+    if now - RES.lastUi < 3 then return end
+    RES.lastUi = now
+    if RES.paragraph then
+        local t = RES.Text()
+        pcall(function() RES.paragraph:SetDesc(t) end)
+    end
+    if RES.qparagraph then
+        local t = RES.QuestText()
+        pcall(function() RES.qparagraph:SetDesc(t) end)
+    end
+end
+
+-- Regalos gratis: la GUI tiene gift1..gift8 (giftNumber 1-8) y el remote freeGiftClaimRemote.
+-- El formato exacto del llamado no está confirmado.
+local freeGiftThread = nil
+local function StartFreeGifts()
+    if freeGiftThread then return end
+    freeGiftThread = task.spawn(function()
+        while State.Alive and State.FreeGifts do
+            local r = RS:FindFirstChild("rEvents")
+            local rf = r and r:FindFirstChild("freeGiftClaimRemote")
+            if rf then
+                for i = 1, 8 do
+                    if not State.FreeGifts then break end
+                    pcall(function() rf:InvokeServer("claimGift", i) end)
+                    task.wait(0.3)
+                end
+            end
+            for _ = 1, 60 do -- reintenta cada 60 s
+                if not (State.Alive and State.FreeGifts) then break end
+                task.wait(1)
+            end
+        end
+        freeGiftThread = nil
+    end)
+end
+-- >>> FIN PARTE 3 (sigue la Parte 4) <<<
+-- >>> PARTE 4/5 <<<
 ---------------- FPS Boost por bloques / OLED / niebla / popups ----------------
 function EX.OptimizeObject(o)
     if o:IsA("BasePart") then
@@ -1513,8 +1686,7 @@ function EX.ShieldStart()
         end
     end))
 end
--- >>> FIN PARTE 3 (sigue la Parte 4) <<<
--- >>> PARTE 4/5 <<<
+
 ---------------- Congelar / anti-giro ----------------
 function EX.SetFreeze(on)
     local hrp = GetHRP()
@@ -1929,6 +2101,8 @@ local function NewTab(title, icon)
 end
 
 if Window then
+-- >>> FIN PARTE 4 (sigue la Parte 5) <<<
+    -- >>> PARTE 5/5 <<<
     ------------------------------------------------------------------
     -- FARM & REPS
     ------------------------------------------------------------------
@@ -1939,6 +2113,13 @@ if Window then
         end)
         Sld(tabFarm, "Custom: reps por ciclo", 10, 200, 60, function(v) State.RepBatch = v end)
         Sld(tabFarm, "Custom: pausa (ms)", 5, 200, 30, function(v) State.RepDelay = v / 1000 end)
+        Drop(tabFarm, "Ejercicio / herramienta", { "Weight", "Pushups", "Situps", "Handstands" }, "Weight", function(o)
+            State.ToolName = o
+        end)
+        Sw(tabFarm, "Reps instantáneos (repTime 0)", false, function(e)
+            State.InstantReps = e
+            if e then StartInstantReps() end
+        end)
         Sw(tabFarm, "Auto Rep Farm", false, function(e)
             if e then StartAutoRep() else StopAutoRep() end
         end)
@@ -1954,8 +2135,7 @@ if Window then
             end
         end)
     end
--- >>> FIN PARTE 4 (sigue la Parte 5) <<<
-    -- >>> PARTE 5/5 <<<
+
     ------------------------------------------------------------------
     -- REBIRTHS
     ------------------------------------------------------------------
@@ -2045,7 +2225,10 @@ if Window then
             State.FastPunch = e
             if e then StartFastPunch() end
         end)
-        Sw(tabKills, "Fast Punch Kill (turbo)", false, function(e) State.KillTurbo = e end)
+        Sw(tabKills, "Fast Punch Kill (turbo)", false, function(e)
+            State.KillTurbo = e
+            if e then FP.SetPunchTime(true) elseif not State.FastPunch then FP.SetPunchTime(false) end
+        end)
         Inp(tabKills, "Agregar a whitelist", "nombre del jugador", function(txt) WhitelistPlayer(txt, true) end)
         Inp(tabKills, "Quitar de whitelist", "nombre del jugador", function(txt) WhitelistPlayer(txt, false) end)
     end
@@ -2113,6 +2296,10 @@ if Window then
         Btn(tabUtil, "Guardar posición del gimnasio cero", SaveGymPos)
         Btn(tabUtil, "Ir al gimnasio cero", TeleportToGym)
         Sw(tabUtil, "Auto Girar Ruleta", false, function(e) State.AutoSpinWheel = e end)
+        Sw(tabUtil, "Auto reclamar regalos gratis (sin confirmar)", false, function(e)
+            State.FreeGifts = e
+            if e then StartFreeGifts() end
+        end)
         Btn(tabUtil, "Ver renas / ping / FPS", RebirthReport)
     end
 
@@ -2124,9 +2311,10 @@ if Window then
         Sw(tabXmas, "Auto Christmas Boss (solo bosses navideños)", false, function(e)
             if e then XMAS.StartBoss() else XMAS.StopBoss() end
         end)
-        Sw(tabXmas, "Auto Christmas Spots (sin confirmar)", false, function(e)
-            if e then XMAS.StartSpots() else XMAS.StopSpots() end
-        end)
+        Sw(tabXmas, "Auto puntos de misión (ChristmasQuestSpot)", false, function(e) XMAS.SetCat("quest", e) end)
+        Sw(tabXmas, "Auto cofres navideños", false, function(e) XMAS.SetCat("chests", e) end)
+        Sw(tabXmas, "Auto Calendario de Adviento", false, function(e) XMAS.SetCat("advent", e) end)
+        Sld(tabXmas, "Segundos entre visitas al mismo punto", 5, 120, 20, function(v) XMAS.cooldown = v end)
     end
 
     ------------------------------------------------------------------
@@ -2134,13 +2322,25 @@ if Window then
     ------------------------------------------------------------------
     local tabTurbo = NewTab("Turbo Punch", "zap")
     if tabTurbo then
-        Sw(tabTurbo, "Auto Punch", false, function(e)
+        Sw(tabTurbo, "Auto Punch (Fast Punch)", false, function(e)
             State.FastPunch = e
             if e then StartFastPunch() end
         end)
-        Sw(tabTurbo, "Modo Turbo (ráfagas más rápidas)", false, function(e) State.PunchTurbo = e end)
-        Sld(tabTurbo, "Golpes por fotograma", 1, 60, 8, function(v) State.PunchBurst = v end)
-        Sw(tabTurbo, "Fast Punch Kill (turbo en Auto Kill / Target Kill)", false, function(e) State.KillTurbo = e end)
+        Sw(tabTurbo, "Modo Turbo (x2.5 ráfagas)", false, function(e) State.PunchTurbo = e end)
+        Sld(tabTurbo, "Golpes por fotograma (máximo)", 1, 200, 24, function(v) State.PunchBurst = v end)
+        Sw(tabTurbo, "Auto-ajuste por ping", true, function(e) State.PunchAuto = e end)
+        Sw(tabTurbo, "attackTime del Punch a 0 (método real)", true, function(e)
+            State.FastAttackTime = e
+            if State.FastPunch then FP.SetPunchTime(e) end
+        end)
+        Sld(tabTurbo, "attackTime (ms, 0 = lo más rápido)", 0, 350, 0, function(v)
+            State.AttackTimeMs = v
+            if State.FastPunch and State.FastAttackTime then FP.SetPunchTime(true) end
+        end)
+        Sw(tabTurbo, "Fast Punch Kill (turbo en Auto Kill / Target Kill)", false, function(e)
+            State.KillTurbo = e
+            if e then FP.SetPunchTime(true) elseif not State.FastPunch then FP.SetPunchTime(false) end
+        end)
         Sw(tabTurbo, "Congelar personaje", false, function(e)
             State.PunchFreeze = e
             EX.SetFreeze(e)
@@ -2243,6 +2443,16 @@ if Window then
     end
 
     ------------------------------------------------------------------
+    -- RECURSOS y MISIONES (solo lectura)
+    ------------------------------------------------------------------
+    local tabRes = NewTab("Recursos", "wallet")
+    if tabRes then
+        SafeCall(function() RES.paragraph = tabRes:Paragraph({ Title = "Recursos y monedas", Desc = "Cargando..." }) end)
+        SafeCall(function() RES.qparagraph = tabRes:Paragraph({ Title = "Misiones", Desc = "Cargando..." }) end)
+        Btn(tabRes, "Actualizar ahora", function() RES.lastUi = 0; RES.Tick() end)
+    end
+
+    ------------------------------------------------------------------
     -- AJUSTES (color del menú)
     ------------------------------------------------------------------
     local tabSet = NewTab("Ajustes", "settings")
@@ -2294,6 +2504,7 @@ Track(RunService.Heartbeat:Connect(function()
         UpdateRebirthCounter()
         pcall(CalcTick)
         pcall(EX.PerfTick)
+        pcall(RES.Tick)
     end
 end))
 
@@ -2317,6 +2528,9 @@ env.IsaiasHubDestroy = function()
         pcall(function() c:Disconnect() end)
     end
     pcall(XMAS.StopAll)
+    State.FreeGifts, State.InstantReps, State.FastPunch = false, false, false
+    pcall(FP.SetPunchTime, false)
+    pcall(FP.SetRepTime, false)
     HPClear(HP.bars)
     HPClear(HP.boss)
     pcall(EX.Cleanup)
