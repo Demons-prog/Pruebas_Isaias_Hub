@@ -1,7 +1,8 @@
+-- >>> PARTE 1/5 <<<
 --==================================================
--- ISAÍAS HUB PRIV v2 (WINDUI) - Optimizado y corregido
+-- ISAÍAS HUB PRIV v2 (WINDUI) - Completo y corregido
 -- UI: WindUI | Créditos: Isaías
--- PARTE 1/5  (pega las 5 partes en orden, una debajo de otra)
+-- Pega las 5 partes EN ORDEN, una debajo de otra, en un solo archivo.
 --==================================================
 
 local env = (getgenv and getgenv()) or _G
@@ -53,7 +54,7 @@ local State = {
     WalkSpeed = nil, JumpPower = nil, LowGraphics = false,
     -- extras
     BossBehind = false, BossHitbox = 12,
-    PunchTurbo = false, PunchFreeze = false, TwistGuard = false, KillTurbo = false, XmasBossOnly = false,
+    PunchTurbo = false, PunchBurst = nil, PunchFreeze = false, TwistGuard = false, KillTurbo = false,
     RepBatch = 60, RepDelay = 0.03,
     RebirthTargetEnabled = false, RebirthTargetValue = 0,
     FpsBoost = false, OledSaver = false, FogRemoved = false, PopupShield = false,
@@ -264,7 +265,6 @@ end
 local frames = 0
 Track(RunService.Heartbeat:Connect(function() frames = frames + 1 end))
 
-
 -- === AUTO REP ===
 local REP_MODES = {
     normal = { batch = 55,  delay = 0.05 },
@@ -439,7 +439,6 @@ local function EquipPetsByName(names, count)
     end
 end
 
-
 -- === CHAOS PACK ===
 local CHAOS_HEALTH = { "Mighty Monster" }
 local CHAOS_DAMAGE = { "Wild Wizard" }
@@ -448,9 +447,6 @@ local function EquipChaosPack(tipo)
     if tipo == "vida" then EquipPetsByName(CHAOS_HEALTH, 12)
     elseif tipo == "dano" then EquipPetsByName(CHAOS_DAMAGE, 12) end
 end
-
--- >>> FIN PARTE 1 (sigue la Parte 2) <<<
--- >>> PARTE 2/5 <<<
 
 -- === PET/AURA 2x RENACIMIENTOS ===
 local boostWarned = false
@@ -542,40 +538,59 @@ local function EquipRebirthBoost()
     end
     return found
 end
-
-
--- === FAST PUNCH / SPAM PACK ===
-local fastPunchRunning = false
-local function StartFastPunch()
-    if fastPunchRunning then return end
-    fastPunchRunning = true
-    task.spawn(function()
-        while State.Alive and State.FastPunch do
-            if (Perf.Ping or 0) <= 500 then
-                local ev = GetMuscleEvent()
-                if ev then
-                    pcall(function()
-                        for _ = 1, (State.PunchTurbo and 14 or 6) do
-                            ev:FireServer("punch", "leftHand")
-                            ev:FireServer("punch", "rightHand")
-                        end
-                    end)
-                end
-                local char, hum = player.Character, GetHum()
-                if char and hum and hum.Health > 0 then
-                    local punch = char:FindFirstChild("Punch")
-                    if not punch then
-                        local bp = player:FindFirstChild("Backpack")
-                        punch = bp and bp:FindFirstChild("Punch")
-                        if punch then pcall(function() hum:EquipTool(punch) end) end
-                    end
-                    if punch and punch.Parent == char then pcall(function() punch:Activate() end) end
-                end
-            end
-            task.wait(State.PunchTurbo and 0.01 or 0.03)
+-- >>> FIN PARTE 1 (sigue la Parte 2) <<<
+-- >>> PARTE 2/5 <<<
+-- === FAST PUNCH / TURBO (ráfagas por fotograma) ===
+-- Antes: task.wait(0.03 / 0.01) limitaba a ~30-60 ciclos por segundo y había
+-- un pcall por cada golpe. Ahora se dispara 2 veces por fotograma
+-- (Heartbeat + Stepped), sin esperas, con UN solo pcall por ráfaga.
+local function PunchBurst(n)
+    local ev = GetMuscleEvent()
+    if not ev then return end
+    pcall(function()
+        for _ = 1, n do
+            ev:FireServer("punch", "leftHand")
+            ev:FireServer("punch", "rightHand")
         end
-        fastPunchRunning = false
     end)
+end
+
+local punchConns = {}
+local punchFrame = 0
+
+local function StopFastPunch()
+    for i = #punchConns, 1, -1 do
+        pcall(function() punchConns[i]:Disconnect() end)
+        punchConns[i] = nil
+    end
+end
+
+local function PunchStep()
+    if not State.Alive or not State.FastPunch then
+        return StopFastPunch()
+    end
+    if (Perf.Ping or 0) > 500 then return end -- se pausa si hay mucho lag
+    local base = State.PunchBurst or 8
+    PunchBurst(State.PunchTurbo and math.floor(base * 2.5) or base)
+    punchFrame = punchFrame + 1
+    if punchFrame % 4 == 0 then -- Activate del tool solo cada 4 fotogramas
+        local char, hum = player.Character, GetHum()
+        if char and hum and hum.Health > 0 then
+            local punch = char:FindFirstChild("Punch")
+            if not punch then
+                local bp = player:FindFirstChild("Backpack")
+                punch = bp and bp:FindFirstChild("Punch")
+                if punch then pcall(function() hum:EquipTool(punch) end) end
+            end
+            if punch and punch.Parent == char then pcall(function() punch:Activate() end) end
+        end
+    end
+end
+
+local function StartFastPunch()
+    if #punchConns > 0 then return end
+    punchConns[1] = Track(RunService.Heartbeat:Connect(PunchStep))
+    punchConns[2] = Track(RunService.Stepped:Connect(PunchStep))
 end
 
 local spamPackRunning = false
@@ -605,15 +620,10 @@ local function PosOf(inst)
     return nil
 end
 
-local XMAS_BOSSES = {
-    ["Cookie Crusher"] = true, ["Frostfang Yeti"] = true, ["Peppermint Commander"] = true,
-    ["Krampus Warlord"] = true, ["North Star Titan"] = true,
-}
-
 local function GetBossList()
     local list, seen = {}, {}
     local function add(c)
-        if not seen[c] and State.BossSelection[c.Name] and (not State.XmasBossOnly or XMAS_BOSSES[c.Name]) then
+        if not seen[c] and State.BossSelection[c.Name] then
             seen[c] = true
             table.insert(list, c)
         end
@@ -681,11 +691,7 @@ local function AttackTarget(target, hitbox)
             firetouchinterest(hitbox, lh, 0); firetouchinterest(hitbox, lh, 1)
         end)
     end
-    if State.PunchTurbo then
-        for _ = 1, 8 do FirePunch() end -- boss burst
-    else
-        FirePunch()
-    end
+    PunchBurst(State.PunchTurbo and 20 or 3)
     if punch and punch.Parent == char then pcall(function() punch:Activate() end) end
 end
 
@@ -810,236 +816,206 @@ local function UpdateRebirthCounter()
     end
 end
 
-
 -- === JUGADORES / KILL ===
+-- Se pega al objetivo y golpea en cada fotograma; la amistad se consulta una
+-- sola vez por jugador (antes se llamaba a IsFriendsWith en cada vuelta).
+local friendCache = {}
+local function IsFriend(plr)
+    local c = friendCache[plr.UserId]
+    if c == nil then
+        friendCache[plr.UserId] = "pending"
+        task.spawn(function()
+            local ok, res = pcall(function() return player:IsFriendsWith(plr.UserId) end)
+            friendCache[plr.UserId] = (ok and res) and true or false
+        end)
+        return true -- mientras se consulta se trata como amigo (no se ataca por error)
+    end
+    return c == true or c == "pending"
+end
+
 local function IsWhitelisted(plr)
-    if State.AutoWhitelistFriends and player:IsFriendsWith(plr.UserId) then return true end
+    if State.AutoWhitelistFriends and IsFriend(plr) then return true end
     return State.AutoKillWhitelist[plr.UserId] == true
 end
 
--- Golpe de kill: 1 golpe normal o ráfaga de 16 con "Fast Punch Kill (turbo)"
 local function KillPunch()
-    if not State.KillTurbo then return FirePunch() end
-    local ev = GetMuscleEvent()
-    if not ev then return FirePunch() end
-    pcall(function()
-        for _ = 1, 16 do
-            ev:FireServer("punch", "leftHand")
-            ev:FireServer("punch", "rightHand")
-        end
-    end)
+    PunchBurst(State.KillTurbo and 30 or 4)
 end
 
-local killThread = nil
+local function KillRoot(plr)
+    local ch = plr.Character
+    local h = ch and ch:FindFirstChildOfClass("Humanoid")
+    local r = ch and ch:FindFirstChild("HumanoidRootPart")
+    if h and r and h.Health > 0 then return r end
+end
+
+local function PickKillTarget()
+    if State.KillTargetEnabled and State.KillTarget then
+        local p = Players:FindFirstChild(State.KillTarget)
+        if p and p ~= player then
+            local r = KillRoot(p)
+            if r then return r end
+        end
+    end
+    if State.AutoKill then
+        for _, plr in ipairs(Players:GetPlayers()) do
+            if plr ~= player and not IsWhitelisted(plr) then
+                local r = KillRoot(plr)
+                if r then return r end
+            end
+        end
+    end
+end
+
+local killConn = nil
 local function StartAutoKill()
-    if killThread then return end
-    killThread = task.spawn(function()
-        while State.Alive and (State.AutoKill or State.KillTargetEnabled) do
-            pcall(function()
-                local char = GetCharacter()
-                local hrp = char and char:FindFirstChild("HumanoidRootPart")
-                if not hrp then return end
-
-                if State.KillTargetEnabled and State.KillTarget then
-                    local targetPlr = Players:FindFirstChild(State.KillTarget)
-                    if targetPlr and targetPlr.Character and targetPlr ~= player then
-                        local thrp = targetPlr.Character:FindFirstChild("HumanoidRootPart")
-                        local hum = targetPlr.Character:FindFirstChildOfClass("Humanoid")
-                        if thrp and hum and hum.Health > 0 then
-                            hrp.CFrame = thrp.CFrame * CFrame.new(0, 0, 2)
-                            task.wait(State.KillTurbo and 0.02 or 0.05)
-                            if hum.Health > 0 then
-                                KillPunch()
-                                local punch = char:FindFirstChild("Punch") or (player:FindFirstChild("Backpack") and player.Backpack:FindFirstChild("Punch"))
-                                if punch and punch.Parent == char then pcall(function() punch:Activate() end) end
-                            end
-                            return
-                        end
-                    end
-                end
-
-                if State.AutoKill then
-                    for _, plr in ipairs(Players:GetPlayers()) do
-                        if plr ~= player and not IsWhitelisted(plr) and plr.Character then
-                            local thrp = plr.Character:FindFirstChild("HumanoidRootPart")
-                            local hum = plr.Character:FindFirstChildOfClass("Humanoid")
-                            if thrp and hum and hum.Health > 0 then
-                                hrp.CFrame = thrp.CFrame * CFrame.new(0, 0, 2)
-                                task.wait(State.KillTurbo and 0.02 or 0.05)
-                                if hum.Health > 0 then
-                                    KillPunch()
-                                    local punch = char:FindFirstChild("Punch") or (player:FindFirstChild("Backpack") and player.Backpack:FindFirstChild("Punch"))
-                                    if punch and punch.Parent == char then pcall(function() punch:Activate() end) end
-                                end
-                                break
-                            end
-                        end
-                    end
-                end
-            end)
-            task.wait(State.KillTurbo and 0.03 or 0.1)
+    if killConn then return end
+    local frame = 0
+    killConn = Track(RunService.Heartbeat:Connect(function()
+        if not State.Alive or not (State.AutoKill or State.KillTargetEnabled) then
+            if killConn then killConn:Disconnect(); killConn = nil end
+            return
         end
-        killThread = nil
-    end)
+        local char = player.Character
+        local hrp = char and char:FindFirstChild("HumanoidRootPart")
+        local myHum = GetHum()
+        if not hrp or not myHum or myHum.Health <= 0 then return end
+        local troot = PickKillTarget()
+        if not troot then return end
+        hrp.CFrame = troot.CFrame * CFrame.new(0, 0, 2)
+        hrp.AssemblyLinearVelocity = Vector3.zero
+        KillPunch()
+        frame = frame + 1
+        if frame % 3 == 0 then
+            local punch = char:FindFirstChild("Punch")
+            if punch then pcall(function() punch:Activate() end) end
+        end
+    end))
 end
 
--- >>> FIN PARTE 2 (sigue la Parte 3) <<<
--- >>> PARTE 3/5 <<<
-
--- === EVENTO DE NAVIDAD ===
--- Auto Christmas Boss: usa el farm de bosses solo con los 5 bosses del evento (y reclama el cofre).
--- Auto Christmas Spots: recorre los objetos navideños del mapa y los recoge
--- (ProximityPrompt / ClickDetector / toque). El escáner lista lo que hay para ajustar nombres.
-local XM = {
-    cache = {}, last = -100, paragraph = nil,
-    visited = setmetatable({}, { __mode = "k" }),
-    keywords = { "christmas", "xmas", "navidad", "santa", "gift", "present", "regalo", "ornament", "candy cane" },
+-- === EVENTO DE NAVIDAD (optimizado) ===
+-- Antes: recorría TODO el Workspace cada 10 s (tirones) y "Boss" y "Spots"
+-- hacían exactamente lo mismo (teletransportarse al objeto más cercano).
+-- Ahora:
+--   Boss  -> usa el Auto Farm de bosses con SOLO los 5 bosses navideños.
+--   Spots -> un único escaneo por trozos (sin congelar el juego) y después
+--            solo escucha objetos nuevos; no vuelve a recorrer el mapa.
+--            Visita cada objeto una vez cada 20 s y activa su ProximityPrompt.
+local XMAS = {
+    bosses = { "Cookie Crusher", "Frostfang Yeti", "Peppermint Commander", "Krampus Warlord", "North Star Titan" },
+    words = { "christmas", "gift", "navidad", "santa" },
+    objs = {}, set = {}, visited = setmetatable({}, { __mode = "k" }),
+    prevSel = nil, ownsFarm = false, conn = nil, gen = 0,
 }
 
-function XM.IsMine(obj)
-    for _, p in ipairs(Players:GetPlayers()) do
-        if p.Character and obj:IsDescendantOf(p.Character) then return true end
+function XMAS.InCharacter(obj)
+    local m = obj:IsA("Model") and obj or obj:FindFirstAncestorOfClass("Model")
+    while m do
+        if Players:GetPlayerFromCharacter(m) then return true end
+        m = m:FindFirstAncestorOfClass("Model")
     end
     return false
 end
 
-function XM.Find(force)
-    local now = os.clock()
-    if force or now - XM.last >= 10 then
-        XM.last = now
-        XM.cache = {}
-        for _, obj in ipairs(Workspace:GetDescendants()) do
-            if obj:IsA("Model") or obj:IsA("BasePart") then
-                local n = string.lower(obj.Name)
-                for _, k in ipairs(XM.keywords) do
-                    if string.find(n, k, 1, true) then
-                        if not XM.IsMine(obj) then XM.cache[#XM.cache + 1] = obj end
-                        break
-                    end
-                end
+function XMAS.Add(obj)
+    if XMAS.set[obj] then return end
+    if not (obj:IsA("Model") or obj:IsA("BasePart")) then return end
+    local n = string.lower(obj.Name)
+    for _, w in ipairs(XMAS.words) do
+        if string.find(n, w, 1, true) then
+            if not XMAS.InCharacter(obj) then
+                XMAS.set[obj] = true
+                XMAS.objs[#XMAS.objs + 1] = obj
             end
+            return
         end
     end
-    return XM.cache
 end
 
--- Interactúa con el objeto: prompts, click detectors y toques. Devuelve true si hizo algo.
-function XM.Interact(obj)
-    local used = false
-    local list = obj:GetDescendants()
-    list[#list + 1] = obj
+function XMAS.Step()
     local hrp = GetHRP()
-    for _, d in ipairs(list) do
-        if d:IsA("ProximityPrompt") and type(fireproximityprompt) == "function" then
-            if pcall(fireproximityprompt, d) then used = true end
-        elseif d:IsA("ClickDetector") and type(fireclickdetector) == "function" then
-            if pcall(fireclickdetector, d) then used = true end
-        elseif d:IsA("TouchTransmitter") and hrp and d.Parent and type(firetouchinterest) == "function" then
-            pcall(function()
-                firetouchinterest(hrp, d.Parent, 0)
-                firetouchinterest(hrp, d.Parent, 1)
-            end)
-            used = true
-        end
-    end
-    return used
-end
-
--- Objeto navideño más cercano que no se haya visitado hace poco
-function XM.Nearest(skipVisited)
-    local hrp = GetHRP()
-    if not hrp then return nil end
+    if not hrp then return end
     local now = os.clock()
-    local best, bestD, bestPos = nil, math.huge, nil
-    for _, obj in ipairs(XM.Find(false)) do
-        if obj.Parent and (not skipVisited or (XM.visited[obj] or 0) <= now) then
-            local pos = PosOf(obj)
+    local objs = XMAS.objs
+    local best, bestPos, bestD = nil, nil, math.huge
+    for i = #objs, 1, -1 do
+        local o = objs[i]
+        if not o.Parent then -- objeto borrado: se limpia de la lista
+            XMAS.set[o] = nil
+            objs[i] = objs[#objs]
+            objs[#objs] = nil
+        elseif (XMAS.visited[o] or 0) <= now then
+            local pos = PosOf(o)
             if pos then
                 local d = (hrp.Position - pos).Magnitude
-                if d < bestD then best, bestD, bestPos = obj, d, pos end
+                if d < bestD then best, bestPos, bestD = o, pos, d end
             end
         end
     end
-    return best, bestPos
-end
-
-function XM.SpotsStep()
-    local hrp = GetHRP()
-    if not hrp then return end
-    local obj, pos = XM.Nearest(true)
-    if not obj then return end
-    XM.visited[obj] = os.clock() + 15 -- no repetir el mismo objeto durante 15 s
-    hrp.CFrame = CFrame.new(pos + Vector3.new(0, 4, 0))
+    if not best then return end
+    hrp.CFrame = CFrame.new(bestPos + Vector3.new(0, 4, 0))
     hrp.AssemblyLinearVelocity = Vector3.zero
-    task.wait(0.15)
-    XM.Interact(obj)
+    local prompt = best:FindFirstChildWhichIsA("ProximityPrompt", true)
+    if prompt and type(fireproximityprompt) == "function" then pcall(fireproximityprompt, prompt) end
+    XMAS.visited[best] = now + 20
 end
 
-function XM.TeleportNearest()
-    local hrp = GetHRP()
-    if not hrp then return end
-    local obj, pos = XM.Nearest(false)
-    if obj then
-        hrp.CFrame = CFrame.new(pos + Vector3.new(0, 5, 0))
-        hrp.AssemblyLinearVelocity = Vector3.zero
-        Notify("Navidad", "Teletransportado a: " .. obj.Name)
-    else
-        Notify("Navidad", "No encontré objetos navideños.")
-    end
+function XMAS.StopSpots()
+    State.AutoChristmasSpots = false
+    XMAS.gen = XMAS.gen + 1
+    if XMAS.conn then XMAS.conn:Disconnect(); XMAS.conn = nil end
 end
 
--- Lista lo que hay en el mapa: nombres, cantidades y cómo se interactúa con cada uno
-function XM.Scan()
-    local objs = XM.Find(true)
-    local groups, order = {}, {}
-    for _, o in ipairs(objs) do
-        local g = groups[o.Name]
-        if not g then
-            g = { n = 0, act = {} }
-            groups[o.Name] = g
-            order[#order + 1] = o.Name
+function XMAS.StartSpots()
+    XMAS.StopSpots()
+    State.AutoChristmasSpots = true
+    XMAS.objs, XMAS.set = {}, {}
+    local gen = XMAS.gen
+    XMAS.conn = Track(Workspace.DescendantAdded:Connect(XMAS.Add))
+    task.spawn(function()
+        local list = Workspace:GetDescendants()
+        for i = 1, #list do
+            if gen ~= XMAS.gen or not State.Alive then return end
+            XMAS.Add(list[i])
+            if i % 1000 == 0 then task.wait() end -- escaneo por trozos
         end
-        g.n = g.n + 1
-        for _, d in ipairs(o:GetDescendants()) do
-            if d:IsA("ProximityPrompt") then g.act.Prompt = true
-            elseif d:IsA("ClickDetector") then g.act.Click = true
-            elseif d:IsA("TouchTransmitter") then g.act.Touch = true end
-        end
-    end
-    table.sort(order, function(a, b) return groups[a].n > groups[b].n end)
-    local lines = { string.format("Objetos navideños: %d (%d nombres distintos)", #objs, #order) }
-    for i = 1, math.min(#order, 12) do
-        local g = groups[order[i]]
-        local acts = {}
-        for k in pairs(g.act) do acts[#acts + 1] = k end
-        table.sort(acts)
-        lines[#lines + 1] = string.format("%s x%d%s", order[i], g.n, #acts > 0 and (" [" .. table.concat(acts, ",") .. "]") or "")
-    end
-    local names = {}
-    for _, b in ipairs(CollectionService:GetTagged("BossEventBoss")) do names[#names + 1] = b.Name end
-    lines[#lines + 1] = "Bosses del evento activos: " .. (#names > 0 and table.concat(names, ", ") or "ninguno")
-    lines[#lines + 1] = "Cofres del evento: " .. #CollectionService:GetTagged("BossEventChest")
-    local text = table.concat(lines, "\n")
-    if XM.paragraph then pcall(function() XM.paragraph:SetDesc(text) end) end
-    Notify("Navidad", string.format("%d objetos, %d bosses activos.", #objs, #names))
-    return text
-end
-
-local christmasThread = nil
-local function StartChristmas()
-    if christmasThread then return end
-    christmasThread = task.spawn(function()
-        while State.Alive and State.AutoChristmasSpots do
-            pcall(XM.SpotsStep)
+        while State.Alive and gen == XMAS.gen and State.AutoChristmasSpots do
+            pcall(XMAS.Step)
             task.wait(0.4)
         end
-        christmasThread = nil
     end)
 end
 
--- === BARRAS DE VIDA (CORREGIDAS: K ... Dc) ===
--- Error original: string.format("%d") revienta con vidas enormes.
--- Ahora usa FormatNum, se actualiza 10 veces/seg y se recrea al reaparecer.
+function XMAS.StartBoss()
+    if XMAS.prevSel then return end
+    XMAS.prevSel = {}
+    for k, v in pairs(State.BossSelection) do XMAS.prevSel[k] = v end
+    for k in pairs(State.BossSelection) do State.BossSelection[k] = false end
+    for _, n in ipairs(XMAS.bosses) do State.BossSelection[n] = true end
+    XMAS.ownsFarm = not State.AutoFarmBoss
+    State.AutoChristmasBoss = true
+    StartBossFarm()
+end
+
+function XMAS.StopBoss()
+    State.AutoChristmasBoss = false
+    if XMAS.prevSel then
+        for k, v in pairs(XMAS.prevSel) do State.BossSelection[k] = v end
+        XMAS.prevSel = nil
+    end
+    if XMAS.ownsFarm then State.AutoFarmBoss = false end
+    XMAS.ownsFarm = false
+end
+
+function XMAS.StopAll()
+    XMAS.StopSpots()
+    XMAS.StopBoss()
+end
+-- >>> FIN PARTE 2 (sigue la Parte 3) <<<
+-- >>> PARTE 3/5 <<<
+-- === BARRAS DE VIDA (K ... Dc) ===
+-- Usa FormatNum (el string.format("%d") revienta con vidas enormes),
+-- se actualiza 10 veces/seg y se recrea al reaparecer.
 local healthGui = Instance.new("ScreenGui")
 healthGui.Name = "IsaiasHealthBars"
 healthGui.ResetOnSpawn = false
@@ -1173,7 +1149,7 @@ Track(RunService.Heartbeat:Connect(function(dt)
     end
 end))
 
--- === FUNCIONES EXTRA (antes faltaban) ===
+-- === FUNCIONES EXTRA ===
 local function FindPlayerByName(text)
     text = string.lower(text or ""):gsub("^%s+", ""):gsub("%s+$", "")
     if text == "" then return nil end
@@ -1319,18 +1295,14 @@ local function CalcTick()
     end
 end
 
--- >>> FIN PARTE 3 (sigue la Parte 4) <<<
--- >>> PARTE 4/5 <<<
-
--- === EXTRAS: opciones inspiradas en otros hubs, reimplementadas con código propio ===
--- Bosses (detrás del boss, hitbox), Turbo Punch, FPS/OLED, panel de rendimiento,
--- escáner de servidor y extras de personaje (vuelo, tamaño, anti-ragdoll...).
+-- === EXTRAS: rendimiento, FPS boost, vuelo, tamaño, anti-ragdoll, escáner ===
 local EX = {
     perf = { dts = {}, n = 0, peak = 0, pings = {}, lastUi = 0 },
     orig = {}, fog = nil, c0 = {}, paragraph = nil, scanParagraph = nil,
     shieldWords = { "strength", "durab", "agil" },
 }
 setmetatable(EX.orig, { __mode = "k" })
+EX.shielded = setmetatable({}, { __mode = "k" })
 
 ---------------- Panel de rendimiento ----------------
 function EX.PerfSample(dt)
@@ -1429,8 +1401,24 @@ function EX.OptimizeObject(o)
     end
 end
 
+function EX.RestoreBoost()
+    for o, v in pairs(EX.orig) do
+        if o.Parent then
+            pcall(function()
+                if o:IsA("BasePart") then
+                    o.Material = v[1]
+                    o.CastShadow = v[2]
+                else
+                    o.Enabled = v[1]
+                end
+            end)
+        end
+        EX.orig[o] = nil
+    end
+end
+
 function EX.FpsBoostStart()
-    if EX.boostThread then return end
+    if EX.boostThread or EX.boostConn then return end
     EX.boostThread = task.spawn(function()
         local list = Workspace:GetDescendants()
         local i, total = 0, #list
@@ -1439,28 +1427,28 @@ function EX.FpsBoostStart()
                 i = i + 1
                 local o = list[i]
                 if not o then break end
-                pcall(EX.OptimizeObject, o)
+                if o.Parent then pcall(EX.OptimizeObject, o) end
             end
             task.wait()
+        end
+        if State.Alive and State.FpsBoost then
+            -- objetos que aparezcan después también se optimizan
+            EX.boostConn = Track(Workspace.DescendantAdded:Connect(function(o)
+                if State.FpsBoost then
+                    task.defer(function() pcall(EX.OptimizeObject, o) end)
+                end
+            end))
+        else
+            EX.RestoreBoost() -- se apagó mientras escaneaba
         end
         EX.boostThread = nil
     end)
 end
 
-function EX.RestoreWorld()
-    for o, d in pairs(EX.orig) do
-        if o.Parent then
-            pcall(function()
-                if #d == 2 then o.Material = d[1]; o.CastShadow = d[2] else o.Enabled = d[1] end
-            end)
-        end
-        EX.orig[o] = nil
-    end
-end
-
 function EX.FpsBoostStop()
     State.FpsBoost = false
-    EX.RestoreWorld()
+    if EX.boostConn then EX.boostConn:Disconnect(); EX.boostConn = nil end
+    EX.RestoreBoost()
 end
 
 function EX.SetOled(on)
@@ -1470,72 +1458,129 @@ end
 function EX.SetFog(on)
     if on then
         if not EX.fog then
-            EX.fog = { start = Lighting.FogStart, ["end"] = Lighting.FogEnd, atm = {} }
-            for _, c in ipairs(Lighting:GetChildren()) do
-                if c:IsA("Atmosphere") then EX.fog.atm[c] = c.Density end
+            EX.fog = { Lighting.FogStart, Lighting.FogEnd, {} }
+            for _, a in ipairs(Lighting:GetChildren()) do
+                if a:IsA("Atmosphere") then EX.fog[3][a] = a.Density end
             end
         end
-        Lighting.FogStart = 9e8
-        Lighting.FogEnd = 9e9
-        for a in pairs(EX.fog.atm) do a.Density = 0 end
+        Lighting.FogStart = 1e8
+        Lighting.FogEnd = 1e9
+        for a in pairs(EX.fog[3]) do a.Density = 0 end
     elseif EX.fog then
-        Lighting.FogStart = EX.fog.start
-        Lighting.FogEnd = EX.fog["end"]
-        for a, d in pairs(EX.fog.atm) do
+        Lighting.FogStart = EX.fog[1]
+        Lighting.FogEnd = EX.fog[2]
+        for a, d in pairs(EX.fog[3]) do
             if a.Parent then a.Density = d end
         end
         EX.fog = nil
     end
 end
 
--- Oculta los textos flotantes "+X Strength / Durability / Agility"
+-- Escudo de popups: oculta los textos "+123 Strength / Durability / Agility"
 function EX.ShieldCheck(o)
-    if not State.PopupShield then return end
-    local t = o.Text
-    if type(t) ~= "string" or not t:match("^%s*%+") then return end
-    local low = t:lower()
-    for _, w in ipairs(EX.shieldWords) do
-        if low:find(w, 1, true) then
-            o.Visible = false
-            return
+    if not State.PopupShield or not o:IsA("TextLabel") then return end
+    local t = string.lower(o.Text or "")
+    local hide = false
+    if string.find(t, "^%s*%+") then
+        for _, w in ipairs(EX.shieldWords) do
+            if string.find(t, w, 1, true) then hide = true; break end
         end
+    end
+    if hide then
+        if not EX.shielded[o] then EX.shielded[o] = { o.Visible, o.TextTransparency } end
+        o.Visible = false
+        o.TextTransparency = 1
+    elseif EX.shielded[o] then
+        local v = EX.shielded[o]
+        o.Visible = v[1]
+        o.TextTransparency = v[2]
+        EX.shielded[o] = nil
     end
 end
 
 function EX.ShieldStart()
     if EX.shieldConn then return end
-    local pg = player:WaitForChild("PlayerGui")
+    local pg = player:FindFirstChildOfClass("PlayerGui")
+    if not pg then return end
     EX.shieldConn = Track(pg.DescendantAdded:Connect(function(o)
-        if State.PopupShield and o:IsA("TextLabel") then
-            pcall(EX.ShieldCheck, o)
-            pcall(function()
-                o:GetPropertyChangedSignal("Text"):Connect(function() pcall(EX.ShieldCheck, o) end)
-            end)
+        if not State.PopupShield then
+            if EX.shieldConn then EX.shieldConn:Disconnect(); EX.shieldConn = nil end
+            return
+        end
+        if o:IsA("TextLabel") then
+            task.defer(EX.ShieldCheck, o)
+            o:GetPropertyChangedSignal("Text"):Connect(function() EX.ShieldCheck(o) end)
+        end
+    end))
+end
+-- >>> FIN PARTE 3 (sigue la Parte 4) <<<
+-- >>> PARTE 4/5 <<<
+---------------- Congelar / anti-giro ----------------
+function EX.SetFreeze(on)
+    local hrp = GetHRP()
+    if hrp then pcall(function() hrp.Anchored = on and true or false end) end
+end
+
+function EX.GuardRebuild(char)
+    EX.c0 = {}
+    EX.joints = { char = char, list = {} }
+    for _, j in ipairs(char:GetDescendants()) do
+        if j:IsA("Motor6D") and (j.Name == "RootJoint" or j.Name == "Waist" or j.Name == "Neck") then
+            EX.c0[j] = j.C0
+            EX.joints.list[#EX.joints.list + 1] = j
+        end
+    end
+end
+
+function EX.GuardStart()
+    if EX.guardConn then return end
+    EX.guardConn = Track(RunService.Stepped:Connect(function()
+        if not State.Alive or not State.TwistGuard then
+            if EX.guardConn then EX.guardConn:Disconnect(); EX.guardConn = nil end
+            EX.joints = nil
+            return
+        end
+        local char = player.Character
+        if not char then return end
+        if not EX.joints or EX.joints.char ~= char then EX.GuardRebuild(char) end
+        for _, j in ipairs(EX.joints.list) do
+            local c0 = EX.c0[j]
+            if c0 and j.Parent and j.C0 ~= c0 then j.C0 = c0 end
         end
     end))
 end
 
----------------- Personaje: congelar, anti-giro, anti-ragdoll, vuelo... ----------------
-function EX.SetFreeze(on)
+---------------- Vuelo ----------------
+function EX.FlyStop()
+    State.Fly = false
+    if EX.flyConn then EX.flyConn:Disconnect(); EX.flyConn = nil end
     local hrp = GetHRP()
-    if hrp then hrp.Anchored = on and true or false end
+    if hrp then hrp.AssemblyLinearVelocity = Vector3.zero end
 end
 
-function EX.GuardStart()
-    EX.c0 = {}
-    local char = player.Character
-    if not char then return end
-    for _, m in ipairs(char:GetDescendants()) do
-        if m:IsA("Motor6D") then EX.c0[m] = m.C0 end
-    end
+function EX.FlyStart()
+    if EX.flyConn then return end
+    EX.flyConn = Track(RunService.Heartbeat:Connect(function()
+        if not State.Alive or not State.Fly then
+            EX.FlyStop()
+            return
+        end
+        local hrp, hum = GetHRP(), GetHum()
+        local cam = Workspace.CurrentCamera
+        if not hrp or not hum or not cam then return end
+        local md = hum.MoveDirection
+        local vel = Vector3.zero
+        if md.Magnitude > 0 then
+            -- el joystick/teclas se interpretan respecto a la cámara (incluye subir/bajar al mirar arriba/abajo)
+            local dir = cam.CFrame:VectorToObjectSpace(md)
+            vel = cam.CFrame.LookVector * (-dir.Z) + cam.CFrame.RightVector * dir.X
+        end
+        hrp.AssemblyLinearVelocity = vel * (State.FlySpeed or 80)
+        hrp.AssemblyAngularVelocity = Vector3.zero
+    end))
 end
 
-function EX.GuardStep()
-    for m, c0 in pairs(EX.c0) do
-        if m.Parent and m.C0 ~= c0 then m.C0 = c0 end
-    end
-end
-
+---------------- Anti-ragdoll / personaje ----------------
 function EX.ApplyAntiRagdoll(on)
     local hum = GetHum()
     if not hum then return end
@@ -1544,94 +1589,35 @@ function EX.ApplyAntiRagdoll(on)
     end
 end
 
-function EX.AntiFlingStep()
-    if State.Fly then return end
-    local hrp = GetHRP()
-    if not hrp then return end
-    if hrp.AssemblyLinearVelocity.Magnitude > 350 or hrp.AssemblyAngularVelocity.Magnitude > 80 then
-        hrp.AssemblyLinearVelocity = Vector3.zero
-        hrp.AssemblyAngularVelocity = Vector3.zero
-    end
-end
-
-function EX.FlyStart()
-    local hrp, hum = GetHRP(), GetHum()
-    if not hrp or not hum then return end
-    if not EX.controls then
-        pcall(function()
-            EX.controls = require(player:WaitForChild("PlayerScripts"):WaitForChild("PlayerModule")):GetControls()
-        end)
-    end
-    local bv = hrp:FindFirstChild("IsaiasFly")
-    if not bv then
-        bv = Instance.new("BodyVelocity")
-        bv.Name = "IsaiasFly"
-        bv.MaxForce = Vector3.new(9e9, 9e9, 9e9)
-        bv.Velocity = Vector3.zero
-        bv.Parent = hrp
-    end
-    EX.bv = bv
-    hum.PlatformStand = true
-end
-
-function EX.FlyStop()
-    if EX.bv then pcall(function() EX.bv:Destroy() end); EX.bv = nil end
-    local hrp = GetHRP()
-    local old = hrp and hrp:FindFirstChild("IsaiasFly")
-    if old then old:Destroy() end
+function EX.SetSize(v)
     local hum = GetHum()
-    if hum then hum.PlatformStand = false end
-end
-
-function EX.FlyStep()
-    local bv = EX.bv
-    if not bv or not bv.Parent then return EX.FlyStart() end
-    local cam = Workspace.CurrentCamera
-    local mv = Vector3.zero
-    if EX.controls then
-        local ok, v = pcall(function() return EX.controls:GetMoveVector() end)
-        if ok and v then mv = v end
+    if not hum then return end
+    local found = false
+    for _, n in ipairs({ "BodyHeightScale", "BodyWidthScale", "BodyDepthScale", "HeadScale" }) do
+        local nv = hum:FindFirstChild(n)
+        if nv and nv:IsA("NumberValue") then nv.Value = v; found = true end
     end
-    bv.Velocity = cam.CFrame:VectorToWorldSpace(mv) * State.FlySpeed
-end
-
-function EX.WaterStep()
-    local hrp = GetHRP()
-    if not hrp then return end
-    local params = RaycastParams.new()
-    params.IgnoreWater = false
-    params.FilterType = Enum.RaycastFilterType.Exclude
-    params.FilterDescendantsInstances = { player.Character, EX.pad }
-    local r = Workspace:Raycast(hrp.Position, Vector3.new(0, -14, 0), params)
-    if r and r.Material == Enum.Material.Water then
-        if not EX.pad or not EX.pad.Parent then
-            local p = Instance.new("Part")
-            p.Name = "IsaiasWaterPad"
-            p.Anchored = true
-            p.CanCollide = true
-            p.Transparency = 1
-            p.Size = Vector3.new(12, 1, 12)
-            p.Parent = Workspace
-            EX.pad = p
-        end
-        EX.pad.Position = Vector3.new(hrp.Position.X, r.Position.Y - 0.5, hrp.Position.Z)
-    elseif EX.pad then
-        EX.pad.Position = Vector3.new(0, -5000, 0)
+    if not found and v ~= 1 and not EX.sizeWarned then
+        EX.sizeWarned = true
+        Notify("Tamaño", "Tu personaje no es R15 y no admite escala.")
     end
 end
 
 function EX.SetHeadless(on)
-    local head = player.Character and player.Character:FindFirstChild("Head")
+    local char = player.Character
+    local head = char and char:FindFirstChild("Head")
     if not head then return end
     head.Transparency = on and 1 or 0
-    local face = head:FindFirstChildOfClass("Decal")
-    if face then face.Transparency = on and 1 or 0 end
+    for _, d in ipairs(head:GetChildren()) do
+        if d:IsA("Decal") then d.Transparency = on and 1 or 0 end
+    end
 end
 
+EX.legNames = { "RightUpperLeg", "RightLowerLeg", "RightFoot", "Right Leg" }
 function EX.SetLeg(on)
     local char = player.Character
     if not char then return end
-    for _, n in ipairs({ "RightUpperLeg", "RightLowerLeg", "RightFoot", "Right Leg" }) do
+    for _, n in ipairs(EX.legNames) do
         local p = char:FindFirstChild(n)
         if p and p:IsA("BasePart") then p.Transparency = on and 1 or 0 end
     end
@@ -1644,89 +1630,136 @@ function EX.SetHideName(on)
     end
 end
 
-function EX.SetSize(v)
-    local hum = GetHum()
-    if not hum then return end
-    for _, n in ipairs({ "BodyHeightScale", "BodyWidthScale", "BodyDepthScale", "HeadScale" }) do
-        local nv = hum:FindFirstChild(n)
-        if nv and nv:IsA("NumberValue") then nv.Value = v end
+-- Reaplica las opciones de personaje al reaparecer
+function EX.OnRespawn()
+    task.wait(0.6)
+    if not State.Alive then return end
+    pcall(function()
+        if State.AntiRagdoll then EX.ApplyAntiRagdoll(true) end
+        if State.BodySize then EX.SetSize(State.BodySize) end
+        if State.Headless then EX.SetHeadless(true) end
+        if State.HideLeg then EX.SetLeg(true) end
+        if State.HideName then EX.SetHideName(true) end
+        if State.PunchFreeze then EX.SetFreeze(true) end
+    end)
+end
+Track(player.CharacterAdded:Connect(function() task.spawn(EX.OnRespawn) end))
+
+---------------- Caminar sobre el agua / anti-fling / anti-ragdoll (por fotograma) ----------------
+function EX.WaterStep()
+    if not State.WaterWalk then
+        if EX.waterPart then EX.waterPart:Destroy(); EX.waterPart = nil end
+        EX.waterY = nil
+        return
+    end
+    local hrp, hum = GetHRP(), GetHum()
+    if not hrp or not hum then return end
+    if not EX.waterY and hum:GetState() == Enum.HumanoidStateType.Swimming then
+        EX.waterY = hrp.Position.Y - 3.2
+    end
+    if EX.waterY then
+        if math.abs(hrp.Position.Y - EX.waterY) > 14 then -- te alejaste del agua
+            if EX.waterPart then EX.waterPart:Destroy(); EX.waterPart = nil end
+            EX.waterY = nil
+            return
+        end
+        if not EX.waterPart then
+            local p = Instance.new("Part")
+            p.Name = "IsaiasWater"
+            p.Size = Vector3.new(30, 1, 30)
+            p.Anchored = true
+            p.Transparency = 1
+            p.CanQuery = false
+            p.Parent = Workspace
+            EX.waterPart = p
+        end
+        EX.waterPart.CFrame = CFrame.new(hrp.Position.X, EX.waterY - 0.5, hrp.Position.Z)
     end
 end
 
--- Reaplica las opciones activas al reaparecer
-function EX.OnCharacter(char)
-    local hum = char:WaitForChild("Humanoid", 5)
-    char:WaitForChild("HumanoidRootPart", 5)
-    if not hum then return end
-    if State.AntiRagdoll then EX.ApplyAntiRagdoll(true) end
-    if State.Headless then EX.SetHeadless(true) end
-    if State.HideLeg then EX.SetLeg(true) end
-    if State.HideName then EX.SetHideName(true) end
-    if State.BodySize and State.BodySize ~= 1 then EX.SetSize(State.BodySize) end
-    if State.PunchFreeze then EX.SetFreeze(true) end
-    if State.TwistGuard then EX.GuardStart() end
-    if State.Fly then EX.FlyStart() end
-end
-
-Track(player.CharacterAdded:Connect(function(char)
-    task.wait(0.6)
-    pcall(EX.OnCharacter, char)
-end))
-
-Track(RunService.Heartbeat:Connect(function(dt)
-    EX.PerfSample(dt)
-    if State.Fly then pcall(EX.FlyStep) end
-    if State.WaterWalk then pcall(EX.WaterStep) end
-    if State.AntiFling then pcall(EX.AntiFlingStep) end
-    if State.TwistGuard then pcall(EX.GuardStep) end
-end))
-
----------------- Escáner de servidor (riesgo por cercanía / amistad / antigüedad) ----------------
-function EX.ScanServer()
-    local hrp = GetHRP()
-    local rows = {}
-    for _, plr in ipairs(Players:GetPlayers()) do
-        if plr ~= player then
-            local risk, dist = 0, nil
-            local pr = plr.Character and plr.Character:FindFirstChild("HumanoidRootPart")
-            if hrp and pr then dist = (hrp.Position - pr.Position).Magnitude end
-            if dist then
-                if dist < 60 then risk = risk + 40 elseif dist < 200 then risk = risk + 20 end
+function EX.ExtraStep()
+    if not State.Alive then return end
+    if State.AntiRagdoll then
+        local hum = GetHum()
+        if hum then
+            local st = hum:GetState()
+            if st == Enum.HumanoidStateType.Ragdoll or st == Enum.HumanoidStateType.FallingDown then
+                hum:ChangeState(Enum.HumanoidStateType.GettingUp)
             end
-            local friend = false
-            pcall(function() friend = player:IsFriendsWith(plr.UserId) end)
-            risk = risk + (friend and -30 or 10)
-            if (tonumber(plr.AccountAge) or 999) < 30 then risk = risk + 10 end
-            risk = math.clamp(risk, 0, 100)
-            rows[#rows + 1] = { name = plr.Name, risk = risk, dist = dist, friend = friend }
         end
     end
-    table.sort(rows, function(a, b) return a.risk > b.risk end)
-    local lines = { string.format("Jugadores en el servidor: %d | Ping: %s ms", #Players:GetPlayers(), tostring(math.floor(Perf.Ping or 0))) }
-    for i = 1, math.min(#rows, 10) do
-        local r = rows[i]
-        lines[#lines + 1] = string.format("%s — riesgo %d%s%s", r.name, r.risk,
-            r.dist and (" (" .. math.floor(r.dist) .. " studs)") or "", r.friend and " · amigo" or "")
+    if State.AntiFling then
+        -- sin colisión con jugadores cercanos (solo los que están a menos de 40 studs)
+        local hrp = GetHRP()
+        if hrp then
+            for _, plr in ipairs(Players:GetPlayers()) do
+                local ch = plr ~= player and plr.Character
+                local r = ch and ch:FindFirstChild("HumanoidRootPart")
+                if r and (r.Position - hrp.Position).Magnitude < 40 then
+                    for _, p in ipairs(ch:GetChildren()) do
+                        if p:IsA("BasePart") and p.CanCollide then p.CanCollide = false end
+                    end
+                end
+            end
+        end
     end
-    if #rows == 0 then lines[#lines + 1] = "No hay otros jugadores." end
-    local text = table.concat(lines, "\n")
-    if EX.scanParagraph then pcall(function() EX.scanParagraph:SetDesc(text) end) end
-    Notify("Escáner", #rows .. " jugadores analizados.")
-    return rows
+    EX.WaterStep()
 end
 
+Track(RunService.Heartbeat:Connect(function(dt) EX.PerfSample(dt) end))
+Track(RunService.Stepped:Connect(function() pcall(EX.ExtraStep) end))
+
+---------------- Escáner de servidor ----------------
+function EX.ScanServer()
+    local plist = Players:GetPlayers()
+    local rows = {}
+    for _, plr in ipairs(plist) do
+        local ls = plr:FindFirstChild("leaderstats")
+        local rv = ls and ls:FindFirstChild("Rebirths")
+        local sv = ls and ls:FindFirstChild("Strength")
+        rows[#rows + 1] = { name = plr.Name, reb = rv and ToNum(rv.Value) or 0, str = sv and ToNum(sv.Value) or 0 }
+    end
+    table.sort(rows, function(a, b)
+        if a.reb ~= b.reb then return a.reb > b.reb end
+        return a.str > b.str
+    end)
+    local lines = {
+        string.format("Jugadores: %d / %d", #plist, Players.MaxPlayers),
+        "Bosses activos: " .. #GetBossList(),
+        "Ping: " .. tostring(math.floor(Perf.Ping or 0)) .. " ms",
+    }
+    for i = 1, math.min(#rows, 15) do
+        local r = rows[i]
+        lines[#lines + 1] = string.format("%d. %s | Renas: %s | Fuerza: %s", i, r.name, FormatNum(r.reb), FormatNum(r.str))
+    end
+    local text = table.concat(lines, "\n")
+    if EX.scanParagraph then
+        pcall(function() EX.scanParagraph:SetDesc(text) end)
+    else
+        Notify("Escáner", text)
+    end
+end
+
+---------------- Limpieza al detener el script ----------------
 function EX.Cleanup()
-    pcall(function() RunService:Set3dRenderingEnabled(true) end)
-    State.Fly = false
-    pcall(EX.FlyStop)
-    pcall(EX.SetFreeze, false)
+    State.FpsBoost, State.PopupShield, State.TwistGuard, State.WaterWalk = false, false, false, false
+    pcall(EX.FpsBoostStop)
+    if State.OledSaver then pcall(EX.SetOled, false) end
     pcall(EX.SetFog, false)
-    pcall(EX.RestoreWorld)
-    if EX.pad then pcall(function() EX.pad:Destroy() end); EX.pad = nil end
-    pcall(EX.SetHeadless, false)
-    pcall(EX.SetLeg, false)
-    pcall(EX.SetHideName, false)
-    pcall(EX.ApplyAntiRagdoll, false)
+    pcall(EX.FlyStop)
+    if State.AntiRagdoll then pcall(EX.ApplyAntiRagdoll, false) end
+    if State.BodySize then pcall(EX.SetSize, 1) end
+    if State.Headless then pcall(EX.SetHeadless, false) end
+    if State.HideLeg then pcall(EX.SetLeg, false) end
+    if State.HideName then pcall(EX.SetHideName, false) end
+    if State.PunchFreeze then pcall(EX.SetFreeze, false) end
+    if EX.waterPart then pcall(function() EX.waterPart:Destroy() end); EX.waterPart = nil end
+    for o, v in pairs(EX.shielded) do
+        if o.Parent then
+            pcall(function() o.Visible = v[1]; o.TextTransparency = v[2] end)
+        end
+        EX.shielded[o] = nil
+    end
 end
 
 -- === ANTI LAG ===
@@ -1823,9 +1856,6 @@ local function RestoreGraphics()
     Notify("Rendimiento", "Gráficos restaurados.")
 end
 
--- >>> FIN PARTE 4 (sigue la Parte 5) <<<
--- >>> PARTE 5/5 <<<
-
 -- === UI (WindUI: temas de color + pestañas laterales) ===
 WindUI.TransparencyValue = 0.45
 
@@ -1898,8 +1928,6 @@ local function NewTab(title, icon)
     return SafeCall(function() return Window:Tab({ Title = title, Icon = icon }) end)
 end
 
-local XMAS_NAMES = { "Cookie Crusher", "Frostfang Yeti", "Peppermint Commander", "Krampus Warlord", "North Star Titan" }
-
 if Window then
     ------------------------------------------------------------------
     -- FARM & REPS
@@ -1926,7 +1954,8 @@ if Window then
             end
         end)
     end
-
+-- >>> FIN PARTE 4 (sigue la Parte 5) <<<
+    -- >>> PARTE 5/5 <<<
     ------------------------------------------------------------------
     -- REBIRTHS
     ------------------------------------------------------------------
@@ -2032,10 +2061,17 @@ if Window then
         for _, bossName in ipairs({ "Boss1", "Boss2", "Boss3", "Boss4", "Boss5", "RainbowBoss" }) do
             Sw(tabBoss, "Atacar " .. bossName, true, function(e) State.BossSelection[bossName] = e end)
         end
-        local BEACH = { "Boss1", "Boss2", "Boss3", "Boss4", "Boss5", "RainbowBoss" }
+        local BEACH_LIST = { "Boss1", "Boss2", "Boss3", "Boss4", "Boss5", "RainbowBoss" }
+        local XMAS_LIST = { "Cookie Crusher", "Frostfang Yeti", "Peppermint Commander", "Krampus Warlord", "North Star Titan" }
         Sw(tabBoss, "Todos los bosses de playa", true, function(e)
-            for _, n in ipairs(BEACH) do State.BossSelection[n] = e end
+            for _, n in ipairs(BEACH_LIST) do State.BossSelection[n] = e end
         end)
+        Sw(tabBoss, "Todos los bosses navideños", true, function(e)
+            for _, n in ipairs(XMAS_LIST) do State.BossSelection[n] = e end
+        end)
+        for _, n in ipairs(XMAS_LIST) do
+            Sw(tabBoss, "Atacar " .. n, true, function(e) State.BossSelection[n] = e end)
+        end
         Sw(tabBoss, "Teletransportar detrás del boss", false, function(e) State.BossBehind = e end)
         Sld(tabBoss, "Tamaño del hitbox", 12, 60, 12, function(v) State.BossHitbox = v end)
     end
@@ -2081,36 +2117,15 @@ if Window then
     end
 
     ------------------------------------------------------------------
-    -- EVENTO NAVIDAD (update)
+    -- EVENTO NAVIDAD (optimizado)
     ------------------------------------------------------------------
     local tabXmas = NewTab("Evento Navidad", "gift")
     if tabXmas then
-        SafeCall(function()
-            XM.paragraph = tabXmas:Paragraph({
-                Title = "Evento de Navidad",
-                Desc = "Pulsa «Escanear objetos navideños» para ver qué hay en el mapa.",
-            })
+        Sw(tabXmas, "Auto Christmas Boss (solo bosses navideños)", false, function(e)
+            if e then XMAS.StartBoss() else XMAS.StopBoss() end
         end)
-        Sw(tabXmas, "Auto Christmas Boss (farm solo de bosses navideños)", false, function(e)
-            State.AutoChristmasBoss = e
-            State.XmasBossOnly = e
-            if e then StartBossFarm() else StopBossFarm() end
-        end)
-        Sw(tabXmas, "Auto Christmas Spots (recoge regalos y objetos)", false, function(e)
-            State.AutoChristmasSpots = e
-            if e then StartChristmas() end
-        end)
-        Btn(tabXmas, "Ir al objeto navideño más cercano", XM.TeleportNearest)
-        Btn(tabXmas, "Escanear objetos navideños", XM.Scan)
-        Sw(tabXmas, "Todos los bosses navideños", true, function(e)
-            for _, n in ipairs(XMAS_NAMES) do State.BossSelection[n] = e end
-        end)
-        for _, n in ipairs(XMAS_NAMES) do
-            Sw(tabXmas, "Atacar " .. n, true, function(e) State.BossSelection[n] = e end)
-        end
-        Sw(tabXmas, "Mostrar vida de bosses", false, function(e)
-            State.ShowBossHP = e
-            if not e then HPClear(HP.boss) end
+        Sw(tabXmas, "Auto Christmas Spots (sin confirmar)", false, function(e)
+            if e then XMAS.StartSpots() else XMAS.StopSpots() end
         end)
     end
 
@@ -2124,6 +2139,7 @@ if Window then
             if e then StartFastPunch() end
         end)
         Sw(tabTurbo, "Modo Turbo (ráfagas más rápidas)", false, function(e) State.PunchTurbo = e end)
+        Sld(tabTurbo, "Golpes por fotograma", 1, 60, 8, function(v) State.PunchBurst = v end)
         Sw(tabTurbo, "Fast Punch Kill (turbo en Auto Kill / Target Kill)", false, function(e) State.KillTurbo = e end)
         Sw(tabTurbo, "Congelar personaje", false, function(e)
             State.PunchFreeze = e
@@ -2300,6 +2316,7 @@ env.IsaiasHubDestroy = function()
     for _, c in ipairs(Connections) do
         pcall(function() c:Disconnect() end)
     end
+    pcall(XMAS.StopAll)
     HPClear(HP.bars)
     HPClear(HP.boss)
     pcall(EX.Cleanup)
@@ -2316,3 +2333,4 @@ Track(player.AncestryChanged:Connect(function()
 end))
 
 Notify("ISAÍAS HUB PRIV v2", "Cargado correctamente. Créditos: Isaías.")
+-- >>> FIN: ya pegaste las 5 partes <<<
