@@ -1066,7 +1066,8 @@ function XMAS.StartBoss()
     for k, v in pairs(State.BossSelection) do XMAS.prevSel[k] = v end
     for k in pairs(State.BossSelection) do State.BossSelection[k] = false end
     for _, n in ipairs(XMAS.bosses) do State.BossSelection[n] = true end
-    XMAS.ownsFarm = not State.AutoFarmBoss = true
+    XMAS.ownsFarm = not State.AutoFarmBoss
+    State.AutoChristmasBoss = true
     StartBossFarm()
 end
 
@@ -1559,6 +1560,75 @@ local function StartFreeGifts()
         end
         freeGiftThread = nil
     end)
+end
+
+
+---------------- Destinos de teletransporte (Zero Degrees, portales, jugadores) ----------------
+-- Todo se lee del mapa en el momento (no hay coordenadas fijas). Usa:
+--   Workspace.ZeroDegreesGym (+ IceUpgrades) · Workspace.mapCrystalsFolder["Zero Degrees Crystal"]
+--   tags "Portal" (3) y "JoinEvent" (4)
+local DEST = { inst = {}, names = {}, sel = nil, plr = nil }
+
+function DEST.Pos(inst)
+    if not inst then return nil end
+    local p = PosOf(inst)
+    if p then return p end
+    local bp = inst:FindFirstChildWhichIsA("BasePart", true) -- Folder u otros sin pivote
+    return bp and bp.Position or nil
+end
+
+function DEST.Refresh()
+    DEST.inst, DEST.names = {}, {}
+    local function add(label, inst)
+        if inst and DEST.Pos(inst) then
+            DEST.inst[label] = inst
+            DEST.names[#DEST.names + 1] = label
+        end
+    end
+    local zg = Workspace:FindFirstChild("ZeroDegreesGym")
+    add("Zero Degrees Gym", zg)
+    add("Zero Degrees - Ice Upgrades", zg and zg:FindFirstChild("IceUpgrades"))
+    local mc = Workspace:FindFirstChild("mapCrystalsFolder")
+    add("Zero Degrees Crystal", mc and mc:FindFirstChild("Zero Degrees Crystal"))
+    for _, tag in ipairs({ "Portal", "JoinEvent" }) do
+        local i = 0
+        for _, o in ipairs(CollectionService:GetTagged(tag)) do
+            if o:IsDescendantOf(Workspace) then
+                i = i + 1
+                add(string.format("%s %d (%s)", tag, i, o.Name), o)
+            end
+        end
+    end
+end
+
+function DEST.Go(inst)
+    local hrp = GetHRP()
+    local pos = inst and DEST.Pos(inst)
+    if not hrp or not pos then return Notify("Teleport", "Destino no disponible (puede no estar cargado aún).") end
+    hrp.CFrame = CFrame.new(pos + Vector3.new(0, 6, 0))
+    hrp.AssemblyLinearVelocity = Vector3.zero
+end
+
+function DEST.OpenIceUpgrades()
+    local zg = Workspace:FindFirstChild("ZeroDegreesGym")
+    local booth = zg and zg:FindFirstChild("IceUpgrades")
+    if not booth then return Notify("Zero Degrees", "No encontré IceUpgrades (¿está cargado el mapa?).") end
+    DEST.Go(booth)
+    task.wait(0.4)
+    local prompt = booth:FindFirstChildWhichIsA("ProximityPrompt", true)
+    if prompt and type(fireproximityprompt) == "function" then
+        pcall(fireproximityprompt, prompt)
+    else
+        Notify("Zero Degrees", "Ya estás junto a las mejoras; usa el botón de interacción.")
+    end
+end
+
+function DEST.PlayerNames()
+    local t = {}
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= player then t[#t + 1] = p.Name end
+    end
+    return #t > 0 and t or { "(sin jugadores)" }
 end
 -- >>> FIN PARTE 3 (sigue la Parte 4) <<<
 -- >>> PARTE 4/5 <<<
@@ -2101,8 +2171,6 @@ local function NewTab(title, icon)
 end
 
 if Window then
--- >>> FIN PARTE 4 (sigue la Parte 5) <<<
-    -- >>> PARTE 5/5 <<<
     ------------------------------------------------------------------
     -- FARM & REPS
     ------------------------------------------------------------------
@@ -2124,7 +2192,7 @@ if Window then
             if e then StartAutoRep() else StopAutoRep() end
         end)
         Sw(tabFarm, "Auto Equipar Pesa", false, function(e)
-            State.AutoEquipWeight = e
+                State.AutoEquipWeight = e
             if e then
                 task.spawn(function()
                     while State.Alive and State.AutoEquipWeight do
@@ -2135,7 +2203,8 @@ if Window then
             end
         end)
     end
-
+-- >>> FIN PARTE 4 (sigue la Parte 5) <<<
+    -- >>> PARTE 5/5 <<<
     ------------------------------------------------------------------
     -- REBIRTHS
     ------------------------------------------------------------------
@@ -2284,6 +2353,60 @@ if Window then
         end)
         Btn(tabPlayer, "Optimizar rendimiento", OptimizeGraphics)
         Btn(tabPlayer, "Restaurar gráficos", RestoreGraphics)
+    end
+
+    ------------------------------------------------------------------
+    -- TELEPORT (Zero Degrees, portales, jugadores)
+    ------------------------------------------------------------------
+    local tabTp = NewTab("Teleport", "map-pin")
+    if tabTp then
+        DEST.Refresh()
+        local ddDest = SafeCall(function()
+            return tabTp:Dropdown({
+                Title = "Destino (portales, Zero Degrees)",
+                Values = #DEST.names > 0 and DEST.names or { "(sin destinos)" },
+                Callback = gate(function(o) DEST.sel = o end),
+            })
+        end)
+        Btn(tabTp, "Ir al destino elegido", function()
+            DEST.Refresh() -- posiciones al momento
+            DEST.Go(DEST.sel and DEST.inst[DEST.sel])
+        end)
+        Btn(tabTp, "Actualizar destinos", function()
+            DEST.Refresh()
+            if ddDest and ddDest.Refresh then
+                pcall(function() ddDest:Refresh(#DEST.names > 0 and DEST.names or { "(sin destinos)" }) end)
+            end
+            Notify("Teleport", #DEST.names .. " destinos encontrados.")
+        end)
+        Btn(tabTp, "Ir a Zero Degrees Gym", function()
+            DEST.Refresh()
+            DEST.Go(DEST.inst["Zero Degrees Gym"])
+        end)
+        Btn(tabTp, "Zero Degrees: abrir mejoras de hielo", DEST.OpenIceUpgrades)
+        Btn(tabTp, "Ir al Zero Degrees Crystal", function()
+            DEST.Refresh()
+            DEST.Go(DEST.inst["Zero Degrees Crystal"])
+        end)
+        local ddPlr = SafeCall(function()
+            return tabTp:Dropdown({
+                Title = "Jugador",
+                Values = DEST.PlayerNames(),
+                Callback = gate(function(o) DEST.plr = o end),
+            })
+        end)
+        Btn(tabTp, "Teletransportarme al jugador", function()
+            local p = DEST.plr and Players:FindFirstChild(DEST.plr)
+            local hrp = GetHRP()
+            if p and p.Character and hrp then
+                hrp.CFrame = p.Character:GetPivot() * CFrame.new(0, 0, 3)
+            else
+                Notify("Teleport", "Jugador no disponible.")
+            end
+        end)
+        Btn(tabTp, "Actualizar lista de jugadores", function()
+            if ddPlr and ddPlr.Refresh then pcall(function() ddPlr:Refresh(DEST.PlayerNames()) end) end
+        end)
     end
 
     ------------------------------------------------------------------
